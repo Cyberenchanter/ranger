@@ -29,14 +29,14 @@ struct SSLConnection {
 
 // Forward declarations
 extern "C" {
-JNIEXPORT jboolean JNICALL Java_com_cyberenchanter_ranger_ssl_RangerSSL_initialize(JNIEnv* env, jobject thiz);
-JNIEXPORT jlong JNICALL Java_com_cyberenchanter_ranger_ssl_RangerSSL_createSocket(JNIEnv* env, jobject thiz, jstring host, jint port);
-JNIEXPORT jboolean JNICALL Java_com_cyberenchanter_ranger_ssl_RangerSSL_connect(JNIEnv* env, jobject thiz, jlong socketPtr);
-JNIEXPORT jint JNICALL Java_com_cyberenchanter_ranger_ssl_RangerSSL_write(JNIEnv* env, jobject thiz, jlong socketPtr, jbyteArray data);
-JNIEXPORT jbyteArray JNICALL Java_com_cyberenchanter_ranger_ssl_RangerSSL_read(JNIEnv* env, jobject thiz, jlong socketPtr, jint maxLen);
-JNIEXPORT void JNICALL Java_com_cyberenchanter_ranger_ssl_RangerSSL_closeSocket(JNIEnv* env, jobject thiz, jlong socketPtr);
-JNIEXPORT jstring JNICALL Java_com_cyberenchanter_ranger_ssl_RangerSSL_getCertificateFingerprint(JNIEnv* env, jobject thiz, jlong socketPtr);
-JNIEXPORT void JNICALL Java_com_cyberenchanter_ranger_ssl_RangerSSL_setTimeout(JNIEnv* env, jobject thiz, jlong socketPtr, jint timeoutMs);
+JNIEXPORT jboolean JNICALL Java_com_cyberenchanter_ranger_protocol_RangerSSL_initialize(JNIEnv* env, jobject thiz);
+JNIEXPORT jlong JNICALL Java_com_cyberenchanter_ranger_protocol_RangerSSL_createSocket(JNIEnv* env, jobject thiz, jstring host, jint port);
+JNIEXPORT jboolean JNICALL Java_com_cyberenchanter_ranger_protocol_RangerSSL_connect(JNIEnv* env, jobject thiz, jlong socketPtr);
+JNIEXPORT jint JNICALL Java_com_cyberenchanter_ranger_protocol_RangerSSL_write(JNIEnv* env, jobject thiz, jlong socketPtr, jbyteArray data);
+JNIEXPORT jbyteArray JNICALL Java_com_cyberenchanter_ranger_protocol_RangerSSL_read(JNIEnv* env, jobject thiz, jlong socketPtr, jint maxLen);
+JNIEXPORT void JNICALL Java_com_cyberenchanter_ranger_protocol_RangerSSL_closeSocket(JNIEnv* env, jobject thiz, jlong socketPtr);
+JNIEXPORT jstring JNICALL Java_com_cyberenchanter_ranger_protocol_RangerSSL_getCertificateFingerprint(JNIEnv* env, jobject thiz, jlong socketPtr);
+JNIEXPORT void JNICALL Java_com_cyberenchanter_ranger_protocol_RangerSSL_setTimeout(JNIEnv* env, jobject thiz, jlong socketPtr, jint timeoutMs);
 }
 
 // Helper function to convert OpenSSL errors to string
@@ -70,7 +70,7 @@ std::string getCertificateSHA256(X509* cert) {
 }
 
 // Initialize OpenSSL library
-JNIEXPORT jboolean JNICALL Java_com_cyberenchanter_ranger_ssl_RangerSSL_initialize(JNIEnv* env, jobject thiz) {
+JNIEXPORT jboolean JNICALL Java_com_cyberenchanter_ranger_protocol_RangerSSL_initialize(JNIEnv* env, jobject thiz) {
     SSL_library_init();
     OpenSSL_add_all_algorithms();
     SSL_load_error_strings();
@@ -81,7 +81,7 @@ JNIEXPORT jboolean JNICALL Java_com_cyberenchanter_ranger_ssl_RangerSSL_initiali
 }
 
 // Create a new SSL socket
-JNIEXPORT jlong JNICALL Java_com_cyberenchanter_ranger_ssl_RangerSSL_createSocket(JNIEnv* env, jobject thiz, jstring hostJStr, jint port) {
+JNIEXPORT jlong JNICALL Java_com_cyberenchanter_ranger_protocol_RangerSSL_createSocket(JNIEnv* env, jobject thiz, jstring hostJStr, jint port) {
     const char* host = env->GetStringUTFChars(hostJStr, NULL);
 
     SSLConnection* conn = new SSLConnection();
@@ -102,9 +102,8 @@ JNIEXPORT jlong JNICALL Java_com_cyberenchanter_ranger_ssl_RangerSSL_createSocke
     SSL_CTX_set_min_proto_version(conn->ctx, TLS1_3_VERSION);
     SSL_CTX_set_max_proto_version(conn->ctx, TLS1_3_VERSION);
 
-    // Set default cipher list (TLS 1.3 ciphers)
-    if (!SSL_CTX_set_cipher_list(conn->ctx, "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256")) {
-        LOGE("Failed to set cipher list: %s", getOpenSSLError().c_str());
+    if (!SSL_CTX_set_ciphersuites(conn->ctx, "TLS_AES_256_GCM_SHA384")) {
+        LOGE("Failed to set TLS 1.3 ciphersuites: %s", getOpenSSLError().c_str());
         SSL_CTX_free(conn->ctx);
         delete conn;
         env->ReleaseStringUTFChars(hostJStr, host);
@@ -145,7 +144,7 @@ JNIEXPORT jlong JNICALL Java_com_cyberenchanter_ranger_ssl_RangerSSL_createSocke
 }
 
 // Connect the socket
-JNIEXPORT jboolean JNICALL Java_com_cyberenchanter_ranger_ssl_RangerSSL_connect(JNIEnv* env, jobject thiz, jlong socketPtr) {
+JNIEXPORT jboolean JNICALL Java_com_cyberenchanter_ranger_protocol_RangerSSL_connect(JNIEnv* env, jobject thiz, jlong socketPtr) {
     SSLConnection* conn = reinterpret_cast<SSLConnection*>(socketPtr);
     if (!conn) {
         LOGE("Invalid connection pointer");
@@ -199,7 +198,7 @@ JNIEXPORT jboolean JNICALL Java_com_cyberenchanter_ranger_ssl_RangerSSL_connect(
 }
 
 // Write data to the socket
-JNIEXPORT jint JNICALL Java_com_cyberenchanter_ranger_ssl_RangerSSL_write(JNIEnv* env, jobject thiz, jlong socketPtr, jbyteArray dataJBytes) {
+JNIEXPORT jint JNICALL Java_com_cyberenchanter_ranger_protocol_RangerSSL_write(JNIEnv* env, jobject thiz, jlong socketPtr, jbyteArray dataJBytes) {
     SSLConnection* conn = reinterpret_cast<SSLConnection*>(socketPtr);
     if (!conn || !conn->connected) {
         LOGE("Invalid connection or not connected");
@@ -223,7 +222,7 @@ JNIEXPORT jint JNICALL Java_com_cyberenchanter_ranger_ssl_RangerSSL_write(JNIEnv
 }
 
 // Read data from the socket
-JNIEXPORT jbyteArray JNICALL Java_com_cyberenchanter_ranger_ssl_RangerSSL_read(JNIEnv* env, jobject thiz, jlong socketPtr, jint maxLen) {
+JNIEXPORT jbyteArray JNICALL Java_com_cyberenchanter_ranger_protocol_RangerSSL_read(JNIEnv* env, jobject thiz, jlong socketPtr, jint maxLen) {
     SSLConnection* conn = reinterpret_cast<SSLConnection*>(socketPtr);
     if (!conn || !conn->connected) {
         LOGE("Invalid connection or not connected");
@@ -255,7 +254,7 @@ JNIEXPORT jbyteArray JNICALL Java_com_cyberenchanter_ranger_ssl_RangerSSL_read(J
 }
 
 // Close and free the socket
-JNIEXPORT void JNICALL Java_com_cyberenchanter_ranger_ssl_RangerSSL_closeSocket(JNIEnv* env, jobject thiz, jlong socketPtr) {
+JNIEXPORT void JNICALL Java_com_cyberenchanter_ranger_protocol_RangerSSL_closeSocket(JNIEnv* env, jobject thiz, jlong socketPtr) {
     SSLConnection* conn = reinterpret_cast<SSLConnection*>(socketPtr);
     if (!conn) {
         return;
@@ -278,7 +277,7 @@ JNIEXPORT void JNICALL Java_com_cyberenchanter_ranger_ssl_RangerSSL_closeSocket(
 }
 
 // Get the server certificate fingerprint
-JNIEXPORT jstring JNICALL Java_com_cyberenchanter_ranger_ssl_RangerSSL_getCertificateFingerprint(JNIEnv* env, jobject thiz, jlong socketPtr) {
+JNIEXPORT jstring JNICALL Java_com_cyberenchanter_ranger_protocol_RangerSSL_getCertificateFingerprint(JNIEnv* env, jobject thiz, jlong socketPtr) {
     SSLConnection* conn = reinterpret_cast<SSLConnection*>(socketPtr);
     if (!conn || !conn->connected) {
         LOGE("Invalid connection or not connected");
@@ -298,7 +297,7 @@ JNIEXPORT jstring JNICALL Java_com_cyberenchanter_ranger_ssl_RangerSSL_getCertif
 }
 
 // Set socket timeout
-JNIEXPORT void JNICALL Java_com_cyberenchanter_ranger_ssl_RangerSSL_setTimeout(JNIEnv* env, jobject thiz, jlong socketPtr, jint timeoutMs) {
+JNIEXPORT void JNICALL Java_com_cyberenchanter_ranger_protocol_RangerSSL_setTimeout(JNIEnv* env, jobject thiz, jlong socketPtr, jint timeoutMs) {
     SSLConnection* conn = reinterpret_cast<SSLConnection*>(socketPtr);
     if (!conn) {
         return;

@@ -1,4 +1,4 @@
-package com.cyberenchanter.ranger.ssl;
+package com.cyberenchanter.ranger.protocol;
 
 public class RangerSSL {
     static {

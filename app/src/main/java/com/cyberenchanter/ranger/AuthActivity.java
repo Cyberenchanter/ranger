@@ -17,13 +17,11 @@ import android.widget.Toast;
 
 import androidx.appcompat.app.AppCompatActivity;
 
-import com.cyberenchanter.ranger.http.CustomHttpClient;
+import com.cyberenchanter.ranger.protocol.ProtocolClient;
 
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.NoSuchAlgorithmException;
-import java.security.PrivateKey;
-import java.security.PublicKey;
 import java.util.Base64;
 
 public class AuthActivity extends AppCompatActivity {
@@ -35,7 +33,7 @@ public class AuthActivity extends AppCompatActivity {
     private TextView certFingerprintText;
     private ProgressBar progressBar;
     private SharedPreferences preferences;
-    private CustomHttpClient httpClient;
+    private ProtocolClient protocolClient;
     private String deviceId;
     private KeyPair keyPair;
     private Handler mainHandler;
@@ -84,23 +82,34 @@ public class AuthActivity extends AppCompatActivity {
         registerTab.setIndicator("Register");
         tabHost.addTab(registerTab);
 
-        // Initialize HTTP client with server URL
+        // Get server URL
         String serverUrl = "";
         Intent intent = getIntent();
         if (intent != null && intent.hasExtra("server_url")) {
             serverUrl = intent.getStringExtra("server_url");
         }
-        if(serverUrl.isEmpty()){
+        if (serverUrl.isEmpty()) {
             Log.e(TAG, "Server URL is empty!");
+            Toast.makeText(this, "Server URL is missing", Toast.LENGTH_LONG).show();
+            finish();
             return;
         }
-        httpClient = new CustomHttpClient(serverUrl);
+
+        // Initialize protocol client
+        try {
+            protocolClient = new ProtocolClient(serverUrl);
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to initialize protocol client", e);
+            Toast.makeText(this, "Failed to initialize secure connection", Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
 
         // Check server connection and get cert fingerprint
         showProgress(true);
         certFingerprintText.setText("Connecting to server...");
 
-        httpClient.checkServer(new CustomHttpClient.ServerCheckCallback() {
+        protocolClient.connect(new ProtocolClient.ServerConnectionCallback() {
             @Override
             public void onSuccess(String fingerprint) {
                 mainHandler.post(() -> {
@@ -134,6 +143,14 @@ public class AuthActivity extends AppCompatActivity {
                 register();
             }
         });
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (protocolClient != null) {
+            protocolClient.close();
+        }
     }
 
     private void displayCertificateFingerprint(String fingerprint) {
@@ -184,15 +201,14 @@ public class AuthActivity extends AppCompatActivity {
         // Get public key
         String publicKeyString = Base64.getEncoder().encodeToString(keyPair.getPublic().getEncoded());
 
-        httpClient.login(username, password, deviceId, publicKeyString, new CustomHttpClient.LoginCallback() {
+        protocolClient.login(username, password, deviceId, publicKeyString, new ProtocolClient.LoginCallback() {
             @Override
-            public void onSuccess(String token, String username) {
+            public void onSuccess(String username) {
                 mainHandler.post(() -> {
                     showProgress(false);
 
                     // Save auth token and username
                     preferences.edit()
-                            .putString("auth_token", token)
                             .putString("username", username)
                             .apply();
 
@@ -233,7 +249,7 @@ public class AuthActivity extends AppCompatActivity {
         // Get public key
         String publicKeyString = Base64.getEncoder().encodeToString(keyPair.getPublic().getEncoded());
 
-        httpClient.register(username, password, deviceId, publicKeyString, new CustomHttpClient.RegisterCallback() {
+        protocolClient.register(username, password, deviceId, publicKeyString, new ProtocolClient.RegisterCallback() {
             @Override
             public void onSuccess() {
                 mainHandler.post(() -> {
