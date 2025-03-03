@@ -17,6 +17,18 @@
         android:gravity="center"
         android:padding="8dp"
         android:background="#f0f0f0"
+        android:layout_marginBottom="4dp"/>
+        
+    <!-- Connection Status -->
+    <TextView
+        android:id="@+id/connection_status"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Connection status: Disconnected"
+        android:textSize="12sp"
+        android:gravity="center"
+        android:padding="8dp"
+        android:background="#f0f0f0"
         android:layout_marginBottom="8dp"/>
 
     <TabHost

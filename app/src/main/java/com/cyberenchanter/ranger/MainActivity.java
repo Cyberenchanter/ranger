@@ -1,4 +1,5 @@
 package com.cyberenchanter.ranger;
+
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Bundle;
@@ -10,7 +11,10 @@ import android.widget.Toast;
 
 import androidx.appcompat.app.AppCompatActivity;
 
+import com.cyberenchanter.ranger.protocol.ProtocolClient;
+
 public class MainActivity extends AppCompatActivity {
+    private static final String TAG = "MainActivity";
     private EditText serverUrlEditText;
     private Button connectButton;
     private SharedPreferences preferences;
@@ -47,6 +51,14 @@ public class MainActivity extends AppCompatActivity {
                 SharedPreferences.Editor editor = preferences.edit();
                 editor.putString("server_url", serverUrl);
                 editor.apply();
+
+                // Initialize the protocol client with the new URL
+                ProtocolClient client = ProtocolClient.getInstance();
+                if (!client.initialize(serverUrl)) {
+                    Toast.makeText(MainActivity.this, "Invalid server URL format", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+
                 // Navigate to Login/Register activity
                 Intent intent = new Intent(MainActivity.this, AuthActivity.class);
                 intent.putExtra("server_url", serverUrl);

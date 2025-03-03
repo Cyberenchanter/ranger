@@ -17,25 +17,25 @@ import android.widget.Toast;
 
 import androidx.appcompat.app.AppCompatActivity;
 
-import com.cyberenchanter.ranger.http.CustomHttpClient;
+import com.cyberenchanter.ranger.protocol.ProtocolClient;
+
+import org.json.JSONObject;
 
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.NoSuchAlgorithmException;
-import java.security.PrivateKey;
-import java.security.PublicKey;
 import java.util.Base64;
 
-public class AuthActivity extends AppCompatActivity {
+public class AuthActivity extends AppCompatActivity implements ProtocolClient.MessageCallback {
     private static final String TAG = "AuthActivity";
 
     private EditText usernameLoginEditText, passwordLoginEditText;
     private EditText usernameRegisterEditText, passwordRegisterEditText, confirmPasswordEditText;
     private Button loginButton, registerButton;
-    private TextView certFingerprintText;
+    private TextView certFingerprintText, connectionStatusText;
     private ProgressBar progressBar;
     private SharedPreferences preferences;
-    private CustomHttpClient httpClient;
+    private ProtocolClient protocolClient;
     private String deviceId;
     private KeyPair keyPair;
     private Handler mainHandler;
@@ -66,6 +66,7 @@ public class AuthActivity extends AppCompatActivity {
         loginButton = findViewById(R.id.login_button);
         registerButton = findViewById(R.id.register_button);
         certFingerprintText = findViewById(R.id.cert_fingerprint);
+        connectionStatusText = findViewById(R.id.connection_status);
         progressBar = findViewById(R.id.progress_bar);
 
         // Setup TabHost
@@ -84,28 +85,36 @@ public class AuthActivity extends AppCompatActivity {
         registerTab.setIndicator("Register");
         tabHost.addTab(registerTab);
 
-        // Initialize HTTP client with server URL
+        // Get server URL
         String serverUrl = "";
         Intent intent = getIntent();
         if (intent != null && intent.hasExtra("server_url")) {
             serverUrl = intent.getStringExtra("server_url");
         }
-        if(serverUrl.isEmpty()){
+        if (serverUrl.isEmpty()) {
             Log.e(TAG, "Server URL is empty!");
+            Toast.makeText(this, "Server URL is missing", Toast.LENGTH_LONG).show();
+            finish();
             return;
         }
-        httpClient = new CustomHttpClient(serverUrl);
+
+        // Get singleton protocol client
+        protocolClient = ProtocolClient.getInstance();
+
+        // Register message callback
+        protocolClient.setMessageCallback(this);
 
         // Check server connection and get cert fingerprint
         showProgress(true);
-        certFingerprintText.setText("Connecting to server...");
+        connectionStatusText.setText("Connecting to server...");
 
-        httpClient.checkServer(new CustomHttpClient.ServerCheckCallback() {
+        protocolClient.connect(new ProtocolClient.ServerConnectionCallback() {
             @Override
             public void onSuccess(String fingerprint) {
                 mainHandler.post(() -> {
                     showProgress(false);
                     displayCertificateFingerprint(fingerprint);
+                    connectionStatusText.setText("Connected to server");
                 });
             }
 
@@ -114,7 +123,7 @@ public class AuthActivity extends AppCompatActivity {
                 mainHandler.post(() -> {
                     showProgress(false);
                     Toast.makeText(AuthActivity.this, "Server connection error: " + errorMessage, Toast.LENGTH_LONG).show();
-                    certFingerprintText.setText("Server connection failed");
+                    connectionStatusText.setText("Server connection failed: " + errorMessage);
                 });
             }
         });
@@ -132,6 +141,53 @@ public class AuthActivity extends AppCompatActivity {
             @Override
             public void onClick(View v) {
                 register();
+            }
+        });
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // Set callback when activity is visible
+        protocolClient.setMessageCallback(this);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        // Don't receive callbacks when activity is not visible
+        // Only if we're not moving to HomeActivity (authentication successful)
+        if (protocolClient.getConnectionState() != ProtocolClient.ConnectionState.AUTHENTICATED) {
+            protocolClient.setMessageCallback(null);
+        }
+    }
+
+    @Override
+    public void onMessage(JSONObject message) {
+        // Handle push messages - not needed in auth activity but required by interface
+        Log.d(TAG, "Received push message: " + message.toString());
+    }
+
+    @Override
+    public void onConnectionStateChanged(ProtocolClient.ConnectionState newState, String reason) {
+        mainHandler.post(() -> {
+            String statusText = "Connection status: " + newState;
+            if (reason != null && !reason.isEmpty()) {
+                statusText += " - " + reason;
+            }
+            connectionStatusText.setText(statusText);
+
+            // Enable/disable buttons based on connection state
+            boolean connected = (newState == ProtocolClient.ConnectionState.CONNECTED ||
+                    newState == ProtocolClient.ConnectionState.AUTHENTICATED);
+            loginButton.setEnabled(connected);
+            registerButton.setEnabled(connected);
+
+            if (!connected && newState != ProtocolClient.ConnectionState.CONNECTING &&
+                    newState != ProtocolClient.ConnectionState.RECONNECTING) {
+                Toast.makeText(AuthActivity.this,
+                        "Connection lost: " + newState,
+                        Toast.LENGTH_SHORT).show();
             }
         });
     }
@@ -184,18 +240,18 @@ public class AuthActivity extends AppCompatActivity {
         // Get public key
         String publicKeyString = Base64.getEncoder().encodeToString(keyPair.getPublic().getEncoded());
 
-        httpClient.login(username, password, deviceId, publicKeyString, new CustomHttpClient.LoginCallback() {
+        protocolClient.login(username, password, deviceId, publicKeyString, new ProtocolClient.LoginCallback() {
             @Override
-            public void onSuccess(String token, String username) {
+            public void onSuccess(String username) {
                 mainHandler.post(() -> {
                     showProgress(false);
 
-                    // Save auth token and username
+                    // Save username
                     preferences.edit()
-                            .putString("auth_token", token)
                             .putString("username", username)
                             .apply();
 
+                    // We're now authenticated, keep the connection alive
                     // Navigate to home activity
                     Intent intent = new Intent(AuthActivity.this, HomeActivity.class);
                     startActivity(intent);
@@ -233,7 +289,7 @@ public class AuthActivity extends AppCompatActivity {
         // Get public key
         String publicKeyString = Base64.getEncoder().encodeToString(keyPair.getPublic().getEncoded());
 
-        httpClient.register(username, password, deviceId, publicKeyString, new CustomHttpClient.RegisterCallback() {
+        protocolClient.register(username, password, deviceId, publicKeyString, new ProtocolClient.RegisterCallback() {
             @Override
             public void onSuccess() {
                 mainHandler.post(() -> {
