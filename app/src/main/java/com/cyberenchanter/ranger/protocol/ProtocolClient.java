@@ -1,6 +1,9 @@
 package com.cyberenchanter.ranger.protocol;
 
 import android.util.Log;
+import android.widget.Toast;
+
+import com.cyberenchanter.ranger.AuthActivity;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -117,7 +120,6 @@ public class ProtocolClient {
                     callback.onFailure("Failed to connect to server");
                     return;
                 }
-
                 // Get certificate fingerprint
                 certificateFingerprint = rangerSSL.getCertificateFingerprint(socketPtr);
                 connected = true;
@@ -200,8 +202,26 @@ public class ProtocolClient {
     public void login(String username, String password, String deviceId,
                       String publicKey, LoginCallback callback) {
         if (!connected) {
-            callback.onFailure("Not connected to server");
-            return;
+            // auto reconnect
+            this.connect(new ProtocolClient.ServerConnectionCallback() {
+                @Override
+                public void onSuccess(String fingerprint) {
+                    if(!fingerprint.equals(certificateFingerprint)){
+                        Log.e(TAG,"Certificate Fingerprint changed! Connection Aborted.");
+                        connected=false;
+                        callback.onFailure("Certificate Fingerprint changed!");
+                    }
+                }
+
+                @Override
+                public void onFailure(String errorMessage) {
+                    Log.e(TAG,"Reconnect with server failed!");
+                    callback.onFailure("Reconnect failed: "+ errorMessage);
+                }
+            });
+            if(!connected){
+                return;
+            }
         }
 
         JSONObject request = new JSONObject();
@@ -230,10 +250,7 @@ public class ProtocolClient {
                         return;
                     }
 
-                    JSONObject responseData = response.getJSONObject("data");
-                    String responseUsername = responseData.getString("username");
-
-                    callback.onSuccess(responseUsername);
+                    callback.onSuccess(username);
                 } catch (JSONException e) {
                     Log.e(TAG, "Error parsing login response", e);
                     callback.onFailure("Error parsing server response");
@@ -255,8 +272,26 @@ public class ProtocolClient {
     public void register(String username, String password, String deviceId,
                          String publicKey, RegisterCallback callback) {
         if (!connected) {
-            callback.onFailure("Not connected to server");
-            return;
+            // auto reconnect
+            this.connect(new ProtocolClient.ServerConnectionCallback() {
+                @Override
+                public void onSuccess(String fingerprint) {
+                    if(!fingerprint.equals(certificateFingerprint)){
+                        Log.e(TAG,"Certificate Fingerprint changed! Connection Aborted.");
+                        connected=false;
+                        callback.onFailure("Certificate Fingerprint changed!");
+                    }
+                }
+
+                @Override
+                public void onFailure(String errorMessage) {
+                    Log.e(TAG,"Reconnect with server failed!");
+                    callback.onFailure("Reconnect failed: "+ errorMessage);
+                }
+            });
+            if(!connected){
+                return;
+            }
         }
 
         JSONObject request = new JSONObject();
@@ -320,6 +355,7 @@ public class ProtocolClient {
         }
 
         try {
+            Log.w(TAG,"Sending Request:"+ request.toString());
             String id = request.getString("id");
             CompletableFuture<JSONObject> future = new CompletableFuture<>();
             pendingRequests.put(id, future);
@@ -402,6 +438,7 @@ public class ProtocolClient {
 
                 // Parse JSON
                 String messageStr = new String(messageBytes, StandardCharsets.UTF_8);
+                Log.w(TAG,"Message Received:"+ messageStr);
                 JSONObject message = new JSONObject(messageStr);
 
                 // Process message
