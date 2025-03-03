@@ -1,9 +1,7 @@
 package com.cyberenchanter.ranger.protocol;
 
+import android.content.Context;
 import android.util.Log;
-import android.widget.Toast;
-
-import com.cyberenchanter.ranger.AuthActivity;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -17,75 +15,150 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Client for the custom JSON protocol using RangerSSL directly.
+ * Singleton client for the custom JSON protocol using RangerSSL directly.
+ * Enhanced with proper connection management and heartbeats.
  */
 public class ProtocolClient {
     private static final String TAG = "ProtocolClient";
     private static final int DEFAULT_TIMEOUT_MS = 30000; // 30 seconds
     private static final int READ_BUFFER_SIZE = 8192; // 8KB read buffer
+    private static final int HEARTBEAT_INTERVAL_MS = 25000; // 25 seconds
+    private static final int MAX_RECONNECT_ATTEMPTS = 5;
+    private static final int RECONNECT_BACKOFF_MS = 5000; // Initial backoff, will increase exponentially
 
-    private final String host;
-    private final int port;
+    // Singleton instance
+    private static volatile ProtocolClient instance;
+
+    // Connection states
+    public enum ConnectionState {
+        DISCONNECTED,
+        CONNECTING,
+        CONNECTED,
+        AUTHENTICATED,
+        RECONNECTING,
+        FAILED
+    }
+
+    private String host;
+    private int port;
     private final RangerSSL rangerSSL;
     private long socketPtr;
-    private boolean connected = false;
-    private boolean running = false;
+    private ConnectionState connectionState = ConnectionState.DISCONNECTED;
     private String certificateFingerprint;
+    private String authenticatedUsername;
+    private AtomicInteger reconnectAttempts = new AtomicInteger(0);
 
     private final ConcurrentHashMap<String, CompletableFuture<JSONObject>> pendingRequests = new ConcurrentHashMap<>();
     private final ExecutorService executorService = Executors.newSingleThreadExecutor();
     private final ScheduledExecutorService scheduledExecutor = Executors.newSingleThreadScheduledExecutor();
+    private ScheduledFuture<?> heartbeatFuture;
 
-    /**
-     * Callback interface for server connection status.
-     */
+    // Callbacks and interfaces
     public interface ServerConnectionCallback {
         void onSuccess(String certificateFingerprint);
         void onFailure(String errorMessage);
     }
 
-    /**
-     * Callback interface for login.
-     */
     public interface LoginCallback {
         void onSuccess(String username);
         void onFailure(String errorMessage);
     }
 
-    /**
-     * Callback interface for registration.
-     */
     public interface RegisterCallback {
         void onSuccess();
         void onFailure(String errorMessage);
     }
 
+    public interface MessageCallback {
+        void onMessage(JSONObject message);
+        void onConnectionStateChanged(ConnectionState newState, String reason);
+    }
+
+    private MessageCallback messageCallback;
+
     /**
-     * Creates a new protocol client.
+     * Get the singleton instance of ProtocolClient.
      *
-     * @param serverUrl The server URL (e.g., "192.168.1.100:8880")
+     * @return The singleton instance
      */
-    public ProtocolClient(String serverUrl) {
+    public static ProtocolClient getInstance() {
+        if (instance == null) {
+            synchronized (ProtocolClient.class) {
+                if (instance == null) {
+                    instance = new ProtocolClient();
+                }
+            }
+        }
+        return instance;
+    }
+
+    /**
+     * Private constructor for singleton pattern.
+     */
+    private ProtocolClient() {
         rangerSSL = new RangerSSL();
         boolean initialized = rangerSSL.initialize();
         if (!initialized) {
             throw new RuntimeException("Failed to initialize RangerSSL");
         }
+    }
 
+    /**
+     * Initialize the client with server details.
+     * This must be called before using the client.
+     *
+     * @param serverUrl The server URL (e.g., "192.168.1.100:8880")
+     * @return true if initialization was successful
+     */
+    public boolean initialize(String serverUrl) {
         // Parse server URL to extract host and port
         String[] parts = serverUrl.split(":");
         if (parts.length == 2) {
             host = parts[0];
             try {
                 port = Integer.parseInt(parts[1]);
+                return true;
             } catch (NumberFormatException e) {
-                throw new IllegalArgumentException("Invalid port in server URL: " + serverUrl);
+                Log.e(TAG, "Invalid port in server URL: " + serverUrl, e);
+                return false;
             }
         } else {
-            throw new RuntimeException("Invalid server url:"+serverUrl);
+            Log.e(TAG, "Invalid server URL format: " + serverUrl);
+            return false;
+        }
+    }
+
+    /**
+     * Set a callback to receive unsolicited messages and connection state changes.
+     */
+    public void setMessageCallback(MessageCallback callback) {
+        this.messageCallback = callback;
+    }
+
+    /**
+     * Get the current connection state.
+     */
+    public ConnectionState getConnectionState() {
+        return connectionState;
+    }
+
+    /**
+     * Updates the connection state and notifies listeners.
+     */
+    private void updateConnectionState(ConnectionState newState, String reason) {
+        ConnectionState oldState = connectionState;
+        connectionState = newState;
+
+        Log.d(TAG, "Connection state changed from " + oldState + " to " + newState +
+                (reason != null ? ": " + reason : ""));
+
+        if (messageCallback != null) {
+            messageCallback.onConnectionStateChanged(newState, reason);
         }
     }
 
@@ -95,16 +168,35 @@ public class ProtocolClient {
      * @param callback Callback to be invoked when connection completes or fails
      */
     public void connect(ServerConnectionCallback callback) {
-        if (connected) {
+        // Check if we have host and port set
+        if (host == null || port == 0) {
+            callback.onFailure("Client not initialized. Call initialize() first.");
+            return;
+        }
+
+        // If already connected or connecting, handle appropriately
+        if (connectionState == ConnectionState.CONNECTED ||
+                connectionState == ConnectionState.AUTHENTICATED) {
             callback.onSuccess(certificateFingerprint);
             return;
         }
+
+        if (connectionState == ConnectionState.CONNECTING ||
+                connectionState == ConnectionState.RECONNECTING) {
+            callback.onFailure("Connection attempt already in progress");
+            return;
+        }
+
+        // Start fresh connection attempt
+        updateConnectionState(ConnectionState.CONNECTING, "Initiating connection to " + host + ":" + port);
+        reconnectAttempts.set(0);
 
         executorService.submit(() -> {
             try {
                 // Create socket
                 socketPtr = rangerSSL.createSocket(host, port);
                 if (socketPtr == 0) {
+                    updateConnectionState(ConnectionState.FAILED, "Failed to create socket");
                     callback.onFailure("Failed to create socket");
                     return;
                 }
@@ -117,22 +209,27 @@ public class ProtocolClient {
                 if (!success) {
                     rangerSSL.closeSocket(socketPtr);
                     socketPtr = 0;
+                    updateConnectionState(ConnectionState.FAILED, "SSL handshake failed");
                     callback.onFailure("Failed to connect to server");
                     return;
                 }
+
                 // Get certificate fingerprint
                 certificateFingerprint = rangerSSL.getCertificateFingerprint(socketPtr);
-                connected = true;
-                running = true;
+                updateConnectionState(ConnectionState.CONNECTED, "SSL connection established");
 
                 // Start reader thread
                 executorService.submit(this::readMessages);
+
+                // Start heartbeat
+                startHeartbeat();
 
                 // Send status request to verify protocol
                 getStatus().thenAccept(response -> {
                     callback.onSuccess(certificateFingerprint);
                 }).exceptionally(e -> {
                     Log.e(TAG, "Status request failed", e);
+                    updateConnectionState(ConnectionState.FAILED, "Protocol verification failed");
                     callback.onFailure("Failed to verify protocol: " + e.getMessage());
                     close();
                     return null;
@@ -143,18 +240,112 @@ public class ProtocolClient {
                     rangerSSL.closeSocket(socketPtr);
                     socketPtr = 0;
                 }
+                updateConnectionState(ConnectionState.FAILED, "Connection error: " + e.getMessage());
                 callback.onFailure("Connection error: " + e.getMessage());
             }
         });
     }
 
     /**
+     * Attempt to reconnect to the server with exponential backoff.
+     */
+    private void attemptReconnect() {
+        int attempts = reconnectAttempts.incrementAndGet();
+
+        if (attempts > MAX_RECONNECT_ATTEMPTS) {
+            updateConnectionState(ConnectionState.FAILED, "Max reconnection attempts exceeded");
+            return;
+        }
+
+        // Exponential backoff
+        long delayMs = RECONNECT_BACKOFF_MS * (long)Math.pow(2, attempts - 1);
+
+        Log.d(TAG, "Scheduling reconnection attempt " + attempts + " in " + delayMs + "ms");
+
+        updateConnectionState(ConnectionState.RECONNECTING,
+                "Connection lost. Reconnection attempt " + attempts +
+                        " scheduled in " + (delayMs/1000) + " seconds");
+
+        scheduledExecutor.schedule(() -> {
+            if (connectionState == ConnectionState.RECONNECTING) {
+                // Close any existing socket
+                if (socketPtr != 0) {
+                    rangerSSL.closeSocket(socketPtr);
+                    socketPtr = 0;
+                }
+
+                connect(new ServerConnectionCallback() {
+                    @Override
+                    public void onSuccess(String fingerprint) {
+                        Log.d(TAG, "Reconnection successful");
+                        // Verify certificate hasn't changed
+                        if (!fingerprint.equals(certificateFingerprint)) {
+                            updateConnectionState(ConnectionState.FAILED,
+                                    "Certificate fingerprint changed during reconnection");
+                            return;
+                        }
+
+                        // If we were authenticated before, try to re-authenticate
+                        if (authenticatedUsername != null) {
+                            // In a real implementation, you would need to store credentials securely
+                            // and re-authenticate here. This is just a placeholder.
+                            Log.d(TAG, "Would re-authenticate as " + authenticatedUsername);
+                        }
+                    }
+
+                    @Override
+                    public void onFailure(String errorMessage) {
+                        Log.e(TAG, "Reconnection failed: " + errorMessage);
+                        // Schedule another reconnection attempt
+                        attemptReconnect();
+                    }
+                });
+            }
+        }, delayMs, TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * Start sending periodic heartbeats to keep the connection alive.
+     */
+    private void startHeartbeat() {
+        // Cancel any existing heartbeat
+        if (heartbeatFuture != null && !heartbeatFuture.isDone()) {
+            heartbeatFuture.cancel(false);
+        }
+
+        heartbeatFuture = scheduledExecutor.scheduleAtFixedRate(() -> {
+            if (connectionState == ConnectionState.CONNECTED ||
+                    connectionState == ConnectionState.AUTHENTICATED) {
+
+                Log.d(TAG, "Sending heartbeat");
+                getStatus().exceptionally(e -> {
+                    Log.e(TAG, "Heartbeat failed", e);
+                    if (connectionState == ConnectionState.CONNECTED ||
+                            connectionState == ConnectionState.AUTHENTICATED) {
+                        // Connection appears to be lost, attempt to reconnect
+                        attemptReconnect();
+                    }
+                    return null;
+                });
+            }
+        }, HEARTBEAT_INTERVAL_MS, HEARTBEAT_INTERVAL_MS, TimeUnit.MILLISECONDS);
+    }
+
+    /**
      * Close the connection and clean up resources.
      */
     public void close() {
-        running = false;
-        connected = false;
+        // Cancel heartbeat
+        if (heartbeatFuture != null) {
+            heartbeatFuture.cancel(false);
+            heartbeatFuture = null;
+        }
 
+        // Update state
+        ConnectionState oldState = connectionState;
+        updateConnectionState(ConnectionState.DISCONNECTED, "Connection closed by client");
+
+        // Close socket
         if (socketPtr != 0) {
             rangerSSL.closeSocket(socketPtr);
             socketPtr = 0;
@@ -166,8 +357,21 @@ public class ProtocolClient {
         }
         pendingRequests.clear();
 
-        scheduledExecutor.shutdownNow();
-        executorService.shutdownNow();
+        // Reset authentication state
+        authenticatedUsername = null;
+    }
+
+    /**
+     * Reset the singleton instance.
+     * This should be called when the app is being shut down to clean up resources.
+     */
+    public static void resetInstance() {
+        synchronized (ProtocolClient.class) {
+            if (instance != null) {
+                instance.close();
+                instance = null;
+            }
+        }
     }
 
     /**
@@ -201,29 +405,26 @@ public class ProtocolClient {
      */
     public void login(String username, String password, String deviceId,
                       String publicKey, LoginCallback callback) {
-        if (!connected) {
-            // auto reconnect
-            this.connect(new ProtocolClient.ServerConnectionCallback() {
-                @Override
-                public void onSuccess(String fingerprint) {
-                    if(!fingerprint.equals(certificateFingerprint)){
-                        Log.e(TAG,"Certificate Fingerprint changed! Connection Aborted.");
-                        connected=false;
-                        callback.onFailure("Certificate Fingerprint changed!");
-                    }
-                }
-
-                @Override
-                public void onFailure(String errorMessage) {
-                    Log.e(TAG,"Reconnect with server failed!");
-                    callback.onFailure("Reconnect failed: "+ errorMessage);
-                }
-            });
-            if(!connected){
-                return;
+        // Ensure we're connected first
+        ensureConnected(new ServerConnectionCallback() {
+            @Override
+            public void onSuccess(String fingerprint) {
+                // Now that we're connected, send the login request
+                performLogin(username, password, deviceId, publicKey, callback);
             }
-        }
 
+            @Override
+            public void onFailure(String errorMessage) {
+                callback.onFailure("Connection failed: " + errorMessage);
+            }
+        });
+    }
+
+    /**
+     * Perform the actual login request once connection is established.
+     */
+    private void performLogin(String username, String password, String deviceId,
+                              String publicKey, LoginCallback callback) {
         JSONObject request = new JSONObject();
         try {
             request.put("type", "request");
@@ -250,6 +451,10 @@ public class ProtocolClient {
                         return;
                     }
 
+                    // Update state to authenticated
+                    authenticatedUsername = username;
+                    updateConnectionState(ConnectionState.AUTHENTICATED, "Logged in as " + username);
+
                     callback.onSuccess(username);
                 } catch (JSONException e) {
                     Log.e(TAG, "Error parsing login response", e);
@@ -271,29 +476,26 @@ public class ProtocolClient {
      */
     public void register(String username, String password, String deviceId,
                          String publicKey, RegisterCallback callback) {
-        if (!connected) {
-            // auto reconnect
-            this.connect(new ProtocolClient.ServerConnectionCallback() {
-                @Override
-                public void onSuccess(String fingerprint) {
-                    if(!fingerprint.equals(certificateFingerprint)){
-                        Log.e(TAG,"Certificate Fingerprint changed! Connection Aborted.");
-                        connected=false;
-                        callback.onFailure("Certificate Fingerprint changed!");
-                    }
-                }
-
-                @Override
-                public void onFailure(String errorMessage) {
-                    Log.e(TAG,"Reconnect with server failed!");
-                    callback.onFailure("Reconnect failed: "+ errorMessage);
-                }
-            });
-            if(!connected){
-                return;
+        // Ensure we're connected first
+        ensureConnected(new ServerConnectionCallback() {
+            @Override
+            public void onSuccess(String fingerprint) {
+                // Now that we're connected, send the register request
+                performRegister(username, password, deviceId, publicKey, callback);
             }
-        }
 
+            @Override
+            public void onFailure(String errorMessage) {
+                callback.onFailure("Connection failed: " + errorMessage);
+            }
+        });
+    }
+
+    /**
+     * Perform the actual registration once connection is established.
+     */
+    private void performRegister(String username, String password, String deviceId,
+                                 String publicKey, RegisterCallback callback) {
         JSONObject request = new JSONObject();
         try {
             request.put("type", "request");
@@ -345,17 +547,52 @@ public class ProtocolClient {
     }
 
     /**
+     * Ensure we have a connection before proceeding with an operation.
+     * This will reconnect if necessary.
+     */
+    private void ensureConnected(ServerConnectionCallback callback) {
+        if (connectionState == ConnectionState.CONNECTED ||
+                connectionState == ConnectionState.AUTHENTICATED) {
+            // Already connected
+            callback.onSuccess(certificateFingerprint);
+            return;
+        }
+
+        // Need to connect or reconnect
+        connect(new ServerConnectionCallback() {
+            @Override
+            public void onSuccess(String fingerprint) {
+                // Verify certificate against known fingerprint if we had one
+                if (certificateFingerprint != null && !certificateFingerprint.equals(fingerprint)) {
+                    Log.e(TAG, "Certificate fingerprint changed! Connection aborted.");
+                    updateConnectionState(ConnectionState.FAILED, "Certificate fingerprint changed");
+                    callback.onFailure("Certificate fingerprint changed");
+                    return;
+                }
+
+                callback.onSuccess(fingerprint);
+            }
+
+            @Override
+            public void onFailure(String errorMessage) {
+                callback.onFailure(errorMessage);
+            }
+        });
+    }
+
+    /**
      * Send a request to the server and get a future for the response.
      */
     private CompletableFuture<JSONObject> sendRequest(JSONObject request) {
-        if (!connected) {
+        if (connectionState != ConnectionState.CONNECTED &&
+                connectionState != ConnectionState.AUTHENTICATED) {
             CompletableFuture<JSONObject> future = new CompletableFuture<>();
             future.completeExceptionally(new IOException("Not connected to server"));
             return future;
         }
 
         try {
-            Log.w(TAG,"Sending Request:"+ request.toString());
+            Log.d(TAG, "Sending request: " + request.toString());
             String id = request.getString("id");
             CompletableFuture<JSONObject> future = new CompletableFuture<>();
             pendingRequests.put(id, future);
@@ -396,16 +633,18 @@ public class ProtocolClient {
 
     /**
      * Reader thread that continuously reads messages from the server.
+     * Enhanced with better error handling and connection status verification.
      */
     private void readMessages() {
-        byte[] lengthBuffer = new byte[4];
-
-        while (running && connected) {
+        while (connectionState == ConnectionState.CONNECTED ||
+                connectionState == ConnectionState.AUTHENTICATED) {
             try {
                 // Read message length (4 bytes)
                 byte[] lengthBytes = rangerSSL.read(socketPtr, 4);
-                if (lengthBytes.length < 4) {
-                    throw new IOException("Failed to read message length");
+
+                // Check if we got a valid length
+                if (lengthBytes == null || lengthBytes.length < 4) {
+                    throw new IOException("Connection closed or invalid data received");
                 }
 
                 // Convert bytes to integer (big-endian)
@@ -415,30 +654,29 @@ public class ProtocolClient {
                     throw new IOException("Invalid message length: " + messageLength);
                 }
 
-                // Read the message
-                byte[] messageBytes = new byte[0];
+                // Read the message in chunks
+                ByteBuffer messageBuffer = ByteBuffer.allocate(messageLength);
                 int remaining = messageLength;
 
                 while (remaining > 0) {
                     int toRead = Math.min(remaining, READ_BUFFER_SIZE);
                     byte[] chunk = rangerSSL.read(socketPtr, toRead);
 
-                    if (chunk.length == 0) {
-                        throw new IOException("Connection closed by server");
+                    if (chunk == null || chunk.length == 0) {
+                        throw new IOException("Connection closed by server during message read");
                     }
 
-                    // Append to message bytes
-                    byte[] newBytes = new byte[messageBytes.length + chunk.length];
-                    System.arraycopy(messageBytes, 0, newBytes, 0, messageBytes.length);
-                    System.arraycopy(chunk, 0, newBytes, messageBytes.length, chunk.length);
-                    messageBytes = newBytes;
-
+                    messageBuffer.put(chunk);
                     remaining -= chunk.length;
                 }
 
+                messageBuffer.flip();
+                byte[] messageBytes = new byte[messageBuffer.remaining()];
+                messageBuffer.get(messageBytes);
+
                 // Parse JSON
                 String messageStr = new String(messageBytes, StandardCharsets.UTF_8);
-                Log.w(TAG,"Message Received:"+ messageStr);
+                Log.d(TAG, "Message received: " + messageStr);
                 JSONObject message = new JSONObject(messageStr);
 
                 // Process message
@@ -447,17 +685,23 @@ public class ProtocolClient {
             } catch (JSONException e) {
                 Log.e(TAG, "Error parsing message", e);
             } catch (IOException e) {
-                if (running) {
-                    Log.e(TAG, "Connection error", e);
-                    close();
+                if (connectionState == ConnectionState.CONNECTED ||
+                        connectionState == ConnectionState.AUTHENTICATED) {
+                    Log.e(TAG, "Connection error in read thread", e);
+
+                    // The connection is lost, attempt to reconnect
+                    attemptReconnect();
                 }
                 break;
             }
         }
+
+        Log.d(TAG, "Read message loop exited. Connection state: " + connectionState);
     }
 
     /**
      * Handle a received message.
+     * Enhanced to support push messages.
      */
     private void handleMessage(JSONObject message) {
         try {
@@ -471,6 +715,13 @@ public class ProtocolClient {
                     future.complete(message);
                 } else {
                     Log.w(TAG, "Received response for unknown request: " + id);
+                }
+            } else if ("push".equals(type)) {
+                // Handle push message
+                if (messageCallback != null) {
+                    messageCallback.onMessage(message);
+                } else {
+                    Log.w(TAG, "Received push message but no callback is registered");
                 }
             } else {
                 Log.w(TAG, "Received unknown message type: " + type);

@@ -19,18 +19,20 @@ import androidx.appcompat.app.AppCompatActivity;
 
 import com.cyberenchanter.ranger.protocol.ProtocolClient;
 
+import org.json.JSONObject;
+
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
 
-public class AuthActivity extends AppCompatActivity {
+public class AuthActivity extends AppCompatActivity implements ProtocolClient.MessageCallback {
     private static final String TAG = "AuthActivity";
 
     private EditText usernameLoginEditText, passwordLoginEditText;
     private EditText usernameRegisterEditText, passwordRegisterEditText, confirmPasswordEditText;
     private Button loginButton, registerButton;
-    private TextView certFingerprintText;
+    private TextView certFingerprintText, connectionStatusText;
     private ProgressBar progressBar;
     private SharedPreferences preferences;
     private ProtocolClient protocolClient;
@@ -64,6 +66,7 @@ public class AuthActivity extends AppCompatActivity {
         loginButton = findViewById(R.id.login_button);
         registerButton = findViewById(R.id.register_button);
         certFingerprintText = findViewById(R.id.cert_fingerprint);
+        connectionStatusText = findViewById(R.id.connection_status);
         progressBar = findViewById(R.id.progress_bar);
 
         // Setup TabHost
@@ -95,19 +98,15 @@ public class AuthActivity extends AppCompatActivity {
             return;
         }
 
-        // Initialize protocol client
-        try {
-            protocolClient = new ProtocolClient(serverUrl);
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to initialize protocol client", e);
-            Toast.makeText(this, "Failed to initialize secure connection", Toast.LENGTH_LONG).show();
-            finish();
-            return;
-        }
+        // Get singleton protocol client
+        protocolClient = ProtocolClient.getInstance();
+
+        // Register message callback
+        protocolClient.setMessageCallback(this);
 
         // Check server connection and get cert fingerprint
         showProgress(true);
-        certFingerprintText.setText("Connecting to server...");
+        connectionStatusText.setText("Connecting to server...");
 
         protocolClient.connect(new ProtocolClient.ServerConnectionCallback() {
             @Override
@@ -115,6 +114,7 @@ public class AuthActivity extends AppCompatActivity {
                 mainHandler.post(() -> {
                     showProgress(false);
                     displayCertificateFingerprint(fingerprint);
+                    connectionStatusText.setText("Connected to server");
                 });
             }
 
@@ -123,7 +123,7 @@ public class AuthActivity extends AppCompatActivity {
                 mainHandler.post(() -> {
                     showProgress(false);
                     Toast.makeText(AuthActivity.this, "Server connection error: " + errorMessage, Toast.LENGTH_LONG).show();
-                    certFingerprintText.setText("Server connection failed");
+                    connectionStatusText.setText("Server connection failed: " + errorMessage);
                 });
             }
         });
@@ -146,11 +146,50 @@ public class AuthActivity extends AppCompatActivity {
     }
 
     @Override
-    protected void onDestroy() {
-        super.onDestroy();
-        if (protocolClient != null) {
-            protocolClient.close();
+    protected void onResume() {
+        super.onResume();
+        // Set callback when activity is visible
+        protocolClient.setMessageCallback(this);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        // Don't receive callbacks when activity is not visible
+        // Only if we're not moving to HomeActivity (authentication successful)
+        if (protocolClient.getConnectionState() != ProtocolClient.ConnectionState.AUTHENTICATED) {
+            protocolClient.setMessageCallback(null);
         }
+    }
+
+    @Override
+    public void onMessage(JSONObject message) {
+        // Handle push messages - not needed in auth activity but required by interface
+        Log.d(TAG, "Received push message: " + message.toString());
+    }
+
+    @Override
+    public void onConnectionStateChanged(ProtocolClient.ConnectionState newState, String reason) {
+        mainHandler.post(() -> {
+            String statusText = "Connection status: " + newState;
+            if (reason != null && !reason.isEmpty()) {
+                statusText += " - " + reason;
+            }
+            connectionStatusText.setText(statusText);
+
+            // Enable/disable buttons based on connection state
+            boolean connected = (newState == ProtocolClient.ConnectionState.CONNECTED ||
+                    newState == ProtocolClient.ConnectionState.AUTHENTICATED);
+            loginButton.setEnabled(connected);
+            registerButton.setEnabled(connected);
+
+            if (!connected && newState != ProtocolClient.ConnectionState.CONNECTING &&
+                    newState != ProtocolClient.ConnectionState.RECONNECTING) {
+                Toast.makeText(AuthActivity.this,
+                        "Connection lost: " + newState,
+                        Toast.LENGTH_SHORT).show();
+            }
+        });
     }
 
     private void displayCertificateFingerprint(String fingerprint) {
@@ -207,11 +246,12 @@ public class AuthActivity extends AppCompatActivity {
                 mainHandler.post(() -> {
                     showProgress(false);
 
-                    // Save auth token and username
+                    // Save username
                     preferences.edit()
                             .putString("username", username)
                             .apply();
 
+                    // We're now authenticated, keep the connection alive
                     // Navigate to home activity
                     Intent intent = new Intent(AuthActivity.this, HomeActivity.class);
                     startActivity(intent);
