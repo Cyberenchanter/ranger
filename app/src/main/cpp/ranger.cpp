@@ -7,6 +7,7 @@
 #include <openssl/pem.h>
 #include <openssl/bio.h>
 #include <openssl/evp.h>
+#include <openssl/provider.h>
 #include <arpa/inet.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -18,10 +19,17 @@
 #define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
+/** \brief The initialization function of oqsprovider. */
+extern "C" OSSL_provider_init_fn oqs_provider_init;
+
+/** \brief Name of the oqsprovider. */
+static const char *kOQSProviderName = "oqsprovider";
+
 struct SSLConnection {
     int socket;
     SSL* ssl;
     SSL_CTX* ctx;
+    OSSL_LIB_CTX *lib_ctx;
     std::string host;
     int port;
     bool connected;
@@ -37,6 +45,38 @@ JNIEXPORT jbyteArray JNICALL Java_com_cyberenchanter_ranger_protocol_RangerSSL_r
 JNIEXPORT void JNICALL Java_com_cyberenchanter_ranger_protocol_RangerSSL_closeSocket(JNIEnv* env, jobject thiz, jlong socketPtr);
 JNIEXPORT jstring JNICALL Java_com_cyberenchanter_ranger_protocol_RangerSSL_getCertificateFingerprint(JNIEnv* env, jobject thiz, jlong socketPtr);
 JNIEXPORT void JNICALL Java_com_cyberenchanter_ranger_protocol_RangerSSL_setTimeout(JNIEnv* env, jobject thiz, jlong socketPtr, jint timeoutMs);
+}
+
+static int load_oqs_provider(OSSL_LIB_CTX *libctx)
+{
+    OSSL_PROVIDER *provider;
+    int ret;
+
+    ret = OSSL_PROVIDER_available(libctx, kOQSProviderName);
+    if (ret != 0) {
+        LOGE("OSSL_PROVIDER_available, but 0 was expected");
+        return -1;
+    }
+
+    ret = OSSL_PROVIDER_add_builtin(libctx, kOQSProviderName, oqs_provider_init);
+    if (ret != 1) {
+        LOGE("OSSL_PROVIDER_add_builtin failed");
+        return -1;
+    }
+
+    provider = OSSL_PROVIDER_load(libctx, kOQSProviderName);
+    if (provider == NULL) {
+        LOGE("OSSL_PROVIDER_load failed");
+        return -1;
+    }
+
+    ret = OSSL_PROVIDER_available(libctx, kOQSProviderName);
+    if (ret != 1) {
+        LOGE("OSSL_PROVIDER_available, but 1 was expected");
+        return -1;
+    }
+
+    return 0;
 }
 
 // Helper function to convert OpenSSL errors to string
@@ -90,7 +130,21 @@ JNIEXPORT jlong JNICALL Java_com_cyberenchanter_ranger_protocol_RangerSSL_create
     conn->connected = false;
 
     // Create SSL context - TLS 1.3 only
-    conn->ctx = SSL_CTX_new(TLS_client_method());
+    conn->lib_ctx = OSSL_LIB_CTX_new();
+    if ( conn->lib_ctx == NULL) {
+        LOGE("OSSL_LIB_CTX_new` failed. Cannot initialize OpenSSL.");
+        delete conn;
+        env->ReleaseStringUTFChars(hostJStr, host);
+        return 0;
+    }
+
+    if (load_oqs_provider(conn->lib_ctx) != 0) {
+        LOGE("`load_oqs_provider` failed. Dumping OpenSSL error queue.");
+        delete conn;
+        env->ReleaseStringUTFChars(hostJStr, host);
+        return 0;
+    }
+    conn->ctx = SSL_CTX_new_ex(conn->lib_ctx, nullptr, TLS_client_method());
     if (!conn->ctx) {
         LOGE("Failed to create SSL context: %s", getOpenSSLError().c_str());
         delete conn;
@@ -100,8 +154,13 @@ JNIEXPORT jlong JNICALL Java_com_cyberenchanter_ranger_protocol_RangerSSL_create
 
     // Configure for TLS 1.3 only
     SSL_CTX_set_min_proto_version(conn->ctx, TLS1_3_VERSION);
-    SSL_CTX_set_max_proto_version(conn->ctx, TLS1_3_VERSION);
-
+    if (SSL_CTX_set1_groups_list(conn->ctx, "p384_mlkem768") != 1){
+        LOGE("Failed to set TLS 1.3 key exchange group: %s", getOpenSSLError().c_str());
+        SSL_CTX_free(conn->ctx);
+        delete conn;
+        env->ReleaseStringUTFChars(hostJStr, host);
+        return 0;
+    }
     if (!SSL_CTX_set_ciphersuites(conn->ctx, "TLS_AES_256_GCM_SHA384")) {
         LOGE("Failed to set TLS 1.3 ciphersuites: %s", getOpenSSLError().c_str());
         SSL_CTX_free(conn->ctx);

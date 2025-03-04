@@ -25,6 +25,10 @@ add_library(ssl STATIC IMPORTED)
 set_target_properties(ssl PROPERTIES IMPORTED_LOCATION
         ${CMAKE_CURRENT_SOURCE_DIR}/../../sslLibs/lib/libssl.a)
 
+add_library(oqs STATIC IMPORTED)
+set_target_properties(oqs PROPERTIES IMPORTED_LOCATION
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../sslLibs/lib/liboqs.a)
+
 add_library(oqsprovider STATIC IMPORTED)
 set_target_properties(oqsprovider PROPERTIES IMPORTED_LOCATION
         ${CMAKE_CURRENT_SOURCE_DIR}/../../sslLibs/lib/liboqsprovider.a)
@@ -39,6 +43,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${OPENSSL_INCLUDE_DIR})
 target_link_libraries(${CMAKE_PROJECT_NAME}
         # List libraries link to the target library
         oqsprovider
+        oqs
         ssl
         crypto
         android
