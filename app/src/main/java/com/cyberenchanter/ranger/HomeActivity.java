@@ -369,16 +369,16 @@ public class HomeActivity extends AppCompatActivity implements ProtocolClient.Me
                         JSONArray keys = prekeys.getJSONArray("keys");
                         if (keys.length() > 0) {
                             JSONObject key = keys.getJSONObject(0);
-                            String recipientId = key.getString("deviceid");
+                            String recipientDeviceId = key.getString("deviceid");
                             String identityKey = key.getString("identitykey");
                             String prekey = key.getString("prekey");
 
-                            // Create session
+                            // Create session - note we pass both username and device ID
                             String sessionId = CryptoManager.getInstance().initiateSession(
-                                    recipientId, identityKey, prekey);
+                                    recipientUsername, recipientDeviceId, identityKey, prekey);
 
                             if (sessionId != null) {
-                                // Session established, open chat
+                                // Session established, open chat with username
                                 openChat(recipientUsername);
                             } else {
                                 mainHandler.post(() -> Toast.makeText(HomeActivity.this,

@@ -101,7 +101,7 @@ public class ChatActivity extends AppCompatActivity implements ProtocolClient.Me
 
         // Set up title
         setTitle(recipientId);
-        getSupportActionBar().setDisplayHomeAsUpEnabled(true);
+        //getSupportActionBar().setDisplayHomeAsUpEnabled(true);
 
         // Get protocol client
         protocolClient = ProtocolClient.getInstance();
@@ -179,7 +179,7 @@ public class ChatActivity extends AppCompatActivity implements ProtocolClient.Me
         long messageId = dbHelper.storeMessage(sessionId, deviceId, text, false);
 
         // Send message to server
-        protocolClient.sendMessage(recipientId, encryptedMessage, deviceId,
+        protocolClient.sendMessage(deviceId, recipientId, encryptedMessage,
                 new ProtocolClient.SendMessageCallback() {
                     @Override
                     public void onSuccess() {

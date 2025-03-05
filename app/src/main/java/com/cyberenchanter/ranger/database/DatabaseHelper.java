@@ -38,6 +38,7 @@ public class DatabaseHelper extends SQLiteOpenHelper {
     private static final String COLUMN_SESSION_ID = "session_id";
     private static final String COLUMN_RECIPIENT_ID = "recipient_id";
     private static final String COLUMN_SESSION_KEY = "session_key";
+    private static final String COLUMN_DEVICE_ID = "device_id";
     private static final String COLUMN_EPHEMERAL_KEY = "ephemeral_key";
 
     // Messages table columns
@@ -61,6 +62,7 @@ public class DatabaseHelper extends SQLiteOpenHelper {
                     COLUMN_ID + " INTEGER PRIMARY KEY AUTOINCREMENT, " +
                     COLUMN_SESSION_ID + " TEXT UNIQUE NOT NULL, " +
                     COLUMN_RECIPIENT_ID + " TEXT NOT NULL, " +
+                    COLUMN_DEVICE_ID + " TEXT NOT NULL, " +
                     COLUMN_SESSION_KEY + " TEXT NOT NULL, " +
                     COLUMN_EPHEMERAL_KEY + " TEXT, " +
                     COLUMN_CREATED_AT + " INTEGER DEFAULT (strftime('%s', 'now')))";
@@ -169,17 +171,18 @@ public class DatabaseHelper extends SQLiteOpenHelper {
     /**
      * Store a session
      */
-    public long storeSession(String sessionId, String recipientId, String sessionKey, String ephemeralKey) {
+    public long storeSessionWithUsername(String sessionId, String username, String deviceId, String sessionKey, String ephemeralKey) {
         SQLiteDatabase db = getWritableDatabase();
         ContentValues values = new ContentValues();
         values.put(COLUMN_SESSION_ID, sessionId);
-        values.put(COLUMN_RECIPIENT_ID, recipientId);
+        values.put(COLUMN_RECIPIENT_ID, username); // Store the username here
+        values.put("device_id", deviceId); // Add a new column for device ID
         values.put(COLUMN_SESSION_KEY, sessionKey);
         values.put(COLUMN_EPHEMERAL_KEY, ephemeralKey);
 
         long id = db.insertWithOnConflict(TABLE_SESSIONS, null, values,
                 SQLiteDatabase.CONFLICT_REPLACE);
-        Log.d(TAG, "Stored session with ID: " + sessionId);
+        Log.d(TAG, "Stored session with ID: " + sessionId + " for user: " + username);
         return id;
     }
 

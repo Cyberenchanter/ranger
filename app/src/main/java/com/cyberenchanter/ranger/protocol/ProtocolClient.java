@@ -721,16 +721,83 @@ public class ProtocolClient {
     }
 
     // Send a message
-    public void sendMessage(String recipientId, String encryptedMessage, String deviceid, final SendMessageCallback callback) {
+    public void getMessages(String deviceid, final GetMessagesCallback callback) {
+        try {
+            JSONObject request = new JSONObject();
+            request.put("id", UUID.randomUUID().toString());
+            request.put("type", "request");
+            request.put("operation", "get_messages");
+            request.put("deviceid", deviceid);
+
+            // Sign the request
+            String signature = CryptoManager.getInstance().signRequest(request);
+            request.put("signature", signature);
+            sendRequest(request).thenAccept(response -> {
+                try {
+                    String type = response.getString("type");
+                    if ("error".equals(type)) {
+                        JSONObject responseData = response.optJSONObject("data");
+                        if (responseData != null) {
+                            callback.onFailure(responseData.optString("message", "Get messages failed"));
+                        } else {
+                            callback.onFailure("Get messages failed");
+                        }
+                        return;
+                    }
+
+                    JSONObject responseData = response.getJSONObject("data");
+                    JSONArray messages = responseData.optJSONArray("messages");
+                    int count = responseData.optInt("count", 0);
+
+                    if (messages != null) {
+                        // Process the updated message format with sender_user_id and data field
+                        for (int i = 0; i < messages.length(); i++) {
+                            JSONObject message = messages.getJSONObject(i);
+                            // Ensure message has the necessary fields for the new format
+                            if (!message.has("sender_user_id") || !message.has("data")) {
+                                Log.w(TAG, "Message missing required fields in new format");
+                            }
+                        }
+                        callback.onSuccess(messages, count);
+                    } else {
+                        callback.onSuccess(new JSONArray(), 0);
+                    }
+                } catch (JSONException e) {
+                    Log.e(TAG, "Error parsing get messages response", e);
+                    callback.onFailure("Error parsing server response");
+                }
+            }).exceptionally(e -> {
+                Log.e(TAG, "Get messages request failed", e);
+                callback.onFailure("Network error: " + e.getMessage());
+                return null;
+            });
+        } catch (Exception e) {
+            Log.e(TAG, "Error creating get messages request", e);
+            callback.onFailure("Error creating request");
+        }
+    }
+
+// New internal method that includes the targetdeviceid parameter
+    /**
+     * Send a message with X3DH handshake initialization data.
+     * This establishes a secure session with the first message.
+     *
+
+     */
+    public void initiateX3DHHandshake(String deviceid, String recipientid, String identitykey, String sessionkey, String recipientprekey, String encryptedMessage, final SendMessageCallback callback) {
         try {
             JSONObject request = new JSONObject();
             request.put("id", UUID.randomUUID().toString());
             request.put("type", "request");
             request.put("operation", "send_message");
             request.put("deviceid", deviceid);
+            request.put("targetdeviceid", recipientid);
 
+            // Simplified: server now takes the entire data portion as a whole
             JSONObject data = new JSONObject();
-            data.put("recipientId", recipientId);
+            data.put("identitykey", identitykey);
+            data.put("sessionkey", sessionkey);
+            data.put("targetprekey", recipientprekey);
             data.put("encryptedMessage", encryptedMessage);
 
             request.put("data", data);
@@ -738,6 +805,7 @@ public class ProtocolClient {
             // Sign the request
             String signature = CryptoManager.getInstance().signRequest(request);
             request.put("signature", signature);
+
             sendRequest(request).thenAccept(response -> {
                 try {
                     String type = response.getString("type");
@@ -775,51 +843,118 @@ public class ProtocolClient {
         }
     }
 
-    // Get pending messages
-    public void getMessages(String deviceid, final GetMessagesCallback callback) {
+    /**
+     * Request session renegotiation using X3DH.
+     * Sends a message asking the recipient to discard the current session
+     * and be ready for a new X3DH handshake.
+     *
+     */
+    public void requestX3DHRenegotiation(String deviceid, String recipientid, final SendMessageCallback callback) {
         try {
             JSONObject request = new JSONObject();
             request.put("id", UUID.randomUUID().toString());
             request.put("type", "request");
-            request.put("operation", "get_messages");
+            request.put("operation", "send_message");
             request.put("deviceid", deviceid);
+            request.put("targetdeviceid", recipientid);
+
+            // Simplified: server now takes the entire data portion as a whole
+            JSONObject data = new JSONObject();
+            data.put("resetsession", true);
+
+            request.put("data", data);
 
             // Sign the request
             String signature = CryptoManager.getInstance().signRequest(request);
             request.put("signature", signature);
+
             sendRequest(request).thenAccept(response -> {
                 try {
                     String type = response.getString("type");
                     if ("error".equals(type)) {
                         JSONObject responseData = response.optJSONObject("data");
                         if (responseData != null) {
-                            callback.onFailure(responseData.optString("message", "Get messages failed"));
+                            callback.onFailure(responseData.optString("message", "Send message failed"));
                         } else {
-                            callback.onFailure("Get messages failed");
+                            callback.onFailure("Send message failed");
                         }
                         return;
                     }
 
                     JSONObject responseData = response.getJSONObject("data");
-                    JSONArray messages = responseData.optJSONArray("messages");
-                    int count = responseData.optInt("count", 0);
+                    boolean success = responseData.optBoolean("success", false);
 
-                    if (messages != null) {
-                        callback.onSuccess(messages, count);
+                    if (success) {
+                        callback.onSuccess();
                     } else {
-                        callback.onSuccess(new JSONArray(), 0);
+                        String message = responseData.optString("message", "Send message failed");
+                        callback.onFailure(message);
                     }
                 } catch (JSONException e) {
-                    Log.e(TAG, "Error parsing get messages response", e);
+                    Log.e(TAG, "Error parsing send message response", e);
                     callback.onFailure("Error parsing server response");
                 }
             }).exceptionally(e -> {
-                Log.e(TAG, "Get messages request failed", e);
+                Log.e(TAG, "Send message request failed", e);
                 callback.onFailure("Network error: " + e.getMessage());
                 return null;
             });
         } catch (Exception e) {
-            Log.e(TAG, "Error creating get messages request", e);
+            Log.e(TAG, "Error creating send message request", e);
+            callback.onFailure("Error creating request");
+        }
+    }
+
+    public void sendMessage(String deviceid, String recipientid, String encryptedMessage, final SendMessageCallback callback) {
+        try {
+            JSONObject request = new JSONObject();
+            request.put("id", UUID.randomUUID().toString());
+            request.put("type", "request");
+            request.put("operation", "send_message");
+            request.put("deviceid", deviceid);
+            request.put("targetdeviceid", recipientid);
+            JSONObject data = new JSONObject();
+            data.put("encryptedMessage", encryptedMessage);
+
+            request.put("data", data);
+
+            // Sign the request
+            String signature = CryptoManager.getInstance().signRequest(request);
+            request.put("signature", signature);
+
+            sendRequest(request).thenAccept(response -> {
+                try {
+                    String type = response.getString("type");
+                    if ("error".equals(type)) {
+                        JSONObject responseData = response.optJSONObject("data");
+                        if (responseData != null) {
+                            callback.onFailure(responseData.optString("message", "Send message failed"));
+                        } else {
+                            callback.onFailure("Send message failed");
+                        }
+                        return;
+                    }
+
+                    JSONObject responseData = response.getJSONObject("data");
+                    boolean success = responseData.optBoolean("success", false);
+
+                    if (success) {
+                        callback.onSuccess();
+                    } else {
+                        String message = responseData.optString("message", "Send message failed");
+                        callback.onFailure(message);
+                    }
+                } catch (JSONException e) {
+                    Log.e(TAG, "Error parsing send message response", e);
+                    callback.onFailure("Error parsing server response");
+                }
+            }).exceptionally(e -> {
+                Log.e(TAG, "Send message request failed", e);
+                callback.onFailure("Network error: " + e.getMessage());
+                return null;
+            });
+        } catch (Exception e) {
+            Log.e(TAG, "Error creating send message request", e);
             callback.onFailure("Error creating request");
         }
     }

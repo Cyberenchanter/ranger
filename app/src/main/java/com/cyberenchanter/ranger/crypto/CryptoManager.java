@@ -216,13 +216,14 @@ public class CryptoManager {
     }
 
     /**
-     * Initiate a new secure session with a recipient
-     * @param recipientId Recipient's device ID
+     * Initiate a new secure session with a recipient using both username and device ID
+     * @param username Recipient's username (used for UI and lookups)
+     * @param deviceId Recipient's device ID (used for protocol)
      * @param recipientIdentityKey Recipient's identity key
      * @param recipientPreKey Recipient's pre-key
      * @return Session ID if successful, null otherwise
      */
-    public String initiateSession(String recipientId, String recipientIdentityKey, String recipientPreKey) {
+    public String initiateSession(String username, String deviceId, String recipientIdentityKey, String recipientPreKey) {
         try {
             // Decode recipient keys
             byte[] recipientIdentityKeyBytes = Base64.decode(recipientIdentityKey, Base64.NO_WRAP);
@@ -257,14 +258,15 @@ public class CryptoManager {
             // Derive symmetric key
             byte[] sessionKey = KeyHelper.deriveKey(masterSecret, "Session Key".getBytes());
 
-            // Generate sessionId
-            String sessionId = recipientId + "_" + System.currentTimeMillis();
+            // Generate sessionId using username (for consistency in lookups)
+            String sessionId = username + "_" + System.currentTimeMillis();
 
             // Store session data
             String ephemeralPublicKey = Base64.encodeToString(
                     ephemeralKey.getPublic().getEncoded(), Base64.NO_WRAP);
 
-            databaseHelper.storeSession(sessionId, recipientId,
+            // Store session with both username and device ID
+            databaseHelper.storeSessionWithUsername(sessionId, username, deviceId,
                     Base64.encodeToString(sessionKey, Base64.NO_WRAP),
                     ephemeralPublicKey);
 
@@ -277,13 +279,14 @@ public class CryptoManager {
 
     /**
      * Process an incoming initial message to establish a session
-     * @param senderId Sender's device ID
+     * @param username Sender's username (for UI and lookups)
+     * @param deviceId Sender's device ID (for protocol)
      * @param senderIdentityKey Sender's identity key
      * @param senderEphemeralKey Sender's ephemeral key
      * @param preKeyId The pre-key ID used
      * @return Session ID if successful, null otherwise
      */
-    public String processSession(String senderId, String senderIdentityKey,
+    public String processSession(String username, String deviceId, String senderIdentityKey,
                                  String senderEphemeralKey, String preKeyId) {
         try {
             // Lookup our pre-key private key
@@ -324,11 +327,11 @@ public class CryptoManager {
             // Derive symmetric key using HKDF
             byte[] sessionKey = KeyHelper.deriveKey(masterSecret, "Session Key".getBytes());
 
-            // Generate sessionId
-            String sessionId = senderId + "_" + System.currentTimeMillis();
+            // Generate sessionId using username
+            String sessionId = username + "_" + System.currentTimeMillis();
 
-            // Store session data
-            databaseHelper.storeSession(sessionId, senderId,
+            // Store session data with both username and device ID
+            databaseHelper.storeSessionWithUsername(sessionId, username, deviceId,
                     Base64.encodeToString(sessionKey, Base64.NO_WRAP), "");
 
             // Mark pre-key as used
