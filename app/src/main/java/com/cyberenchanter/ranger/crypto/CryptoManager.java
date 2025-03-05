@@ -259,21 +259,23 @@ public class CryptoManager {
             byte[] sessionKey = KeyHelper.deriveKey(masterSecret, "Session Key".getBytes());
 
             // Generate sessionId using username (for consistency in lookups)
-            String sessionId = databaseHelper.getSessionByRecipientId(username);
-            if(sessionId != null){
-                databaseHelper.invalidateSession(sessionId);
+            String existingSessionId = databaseHelper.getSessionByRecipientId(username);
+            if(existingSessionId != null){
+                databaseHelper.invalidateSession(existingSessionId);
             }
-            sessionId = username + "_" + System.currentTimeMillis();
+            String sessionId = username + "_" + System.currentTimeMillis();
 
             // Store session data
             String ephemeralPublicKey = Base64.encodeToString(
                     ephemeralKey.getPublic().getEncoded(), Base64.NO_WRAP);
 
-            // Store session with both username and device ID
-            databaseHelper.storeSessionWithUsername(sessionId, username, deviceId,
+            // Store session with both username, device ID, and the pre-key
+            // This is a new session initiated by us (the initiator)
+            databaseHelper.storeSession(sessionId, username, deviceId,
                     Base64.encodeToString(sessionKey, Base64.NO_WRAP),
-                    ephemeralPublicKey);
+                    ephemeralPublicKey, recipientPreKey, true);
 
+            Log.d(TAG, "Initiated new session with " + username + " (" + deviceId + ")");
             return sessionId;
         } catch (Exception e) {
             Log.e(TAG, "Error initiating session", e);
@@ -332,19 +334,22 @@ public class CryptoManager {
             byte[] sessionKey = KeyHelper.deriveKey(masterSecret, "Session Key".getBytes());
 
             // Generate sessionId using username
-            String sessionId = databaseHelper.getSessionByRecipientId(username);
-            if(sessionId != null){
-                databaseHelper.invalidateSession(sessionId);
+            String existingSessionId = databaseHelper.getSessionByRecipientId(username);
+            if(existingSessionId != null){
+                databaseHelper.invalidateSession(existingSessionId);
             }
-            sessionId = username + "_" + System.currentTimeMillis();
+            String sessionId = username + "_" + System.currentTimeMillis();
 
-            // Store session data with both username and device ID
-            databaseHelper.storeSessionWithUsername(sessionId, username, deviceId,
-                    Base64.encodeToString(sessionKey, Base64.NO_WRAP), "");
+            // Store session data with all necessary X3DH information
+            // This is NOT a new session from our perspective (we are the responder)
+            databaseHelper.storeSession(sessionId, username, deviceId,
+                    Base64.encodeToString(sessionKey, Base64.NO_WRAP),
+                    senderEphemeralKey, preKeyId, false);
 
             // Mark pre-key as used
             databaseHelper.markPreKeyUsed(preKeyId);
 
+            Log.d(TAG, "Processed session from " + username + " (" + deviceId + ")");
             return sessionId;
         } catch (Exception e) {
             Log.e(TAG, "Error processing session", e);

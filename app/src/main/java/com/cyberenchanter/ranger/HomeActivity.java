@@ -237,6 +237,8 @@ public class HomeActivity extends AppCompatActivity implements ProtocolClient.Me
 
     private void processMessages(JSONArray messages) {
         try {
+            CryptoManager cryptoManager = CryptoManager.getInstance();
+
             for (int i = 0; i < messages.length(); i++) {
                 JSONObject message = messages.getJSONObject(i);
                 String senderId = message.getString("sender_id");
@@ -248,7 +250,7 @@ public class HomeActivity extends AppCompatActivity implements ProtocolClient.Me
                     Log.d(TAG, "Received session reset request from: " + senderUserId);
 
                     // Drop the current session with this user
-                    String currentSessionId = CryptoManager.getInstance().getSessionIdForRecipient(senderUserId);
+                    String currentSessionId = cryptoManager.getSessionIdForRecipient(senderUserId);
                     if (currentSessionId != null) {
                         // Delete or invalidate the session in your database
                         dbHelper.invalidateSession(currentSessionId);
@@ -264,24 +266,29 @@ public class HomeActivity extends AppCompatActivity implements ProtocolClient.Me
                     String encryptedMessage = data.getString("encryptedMessage");
 
                     // Find or create session
-                    String sessionId = CryptoManager.getInstance().getSessionIdForRecipient(senderUserId);
+                    String sessionId = cryptoManager.getSessionIdForRecipient(senderUserId);
 
-                    if (data.has("identitykey") && data.has("sessionkey") && data.has("targetprekey")) {
+                    if ( data.has("identitykey") && data.has("sessionkey") && data.has("targetprekey")) {
                         // This is an X3DH initiation message
                         String identityKey = data.getString("identitykey");
                         String sessionKey = data.getString("sessionkey");
                         String targetPrekey = data.getString("targetprekey");
 
                         // Process X3DH session establishment
-                        sessionId = CryptoManager.getInstance().processSession(
+                        sessionId = cryptoManager.processSession(
                                 senderUserId, senderId, identityKey, sessionKey, targetPrekey);
                     }
 
                     if (sessionId != null) {
                         // We have a session, try to decrypt
-                        String decryptedMessage = CryptoManager.getInstance().decryptMessage(sessionId, encryptedMessage);
+                        String decryptedMessage = cryptoManager.decryptMessage(sessionId, encryptedMessage);
 
                         if (decryptedMessage != null) {
+                            // If this was a new session and we received a message, mark it as not new
+                            if (dbHelper.getSessionDetail(sessionId).isNewSession()) {
+                                dbHelper.markSessionAsNotNew(sessionId);
+                            }
+
                             // Store message
                             dbHelper.storeMessage(sessionId, senderId, decryptedMessage, false);
                             // Refresh UI
@@ -289,15 +296,12 @@ public class HomeActivity extends AppCompatActivity implements ProtocolClient.Me
                         } else {
                             // Decryption failed, send a reset request to the sender
                             Log.d(TAG, "Decryption failed, sending reset request to sender");
-                            final String sessionId2 = sessionId;
+                            dbHelper.invalidateSession(sessionId);
                             protocolClient.requestX3DHRenegotiation(deviceId, senderId, new ProtocolClient.SendMessageCallback() {
                                 @Override
                                 public void onSuccess() {
                                     Log.d(TAG, "Successfully sent session reset request");
                                     // Drop our own session as well
-                                    if (sessionId2 != null) {
-                                        dbHelper.invalidateSession(sessionId2);
-                                    }
                                 }
 
                                 @Override

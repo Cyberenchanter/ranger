@@ -178,29 +178,35 @@ public class ChatActivity extends AppCompatActivity implements ProtocolClient.Me
         // Store message locally
         long messageId = dbHelper.storeMessage(sessionId, deviceId, text, false);
         DatabaseHelper.Session session = dbHelper.getSessionDetail(sessionId);
-        // Check if this is the first message in a new session
-        boolean isNewSession = session.getIsNewSession();
 
-        if (isNewSession) {
-            // This might be the first message, include X3DH data
-            CryptoManager cryptoManager = CryptoManager.getInstance();
-            String identityKey = cryptoManager.getIdentityKeyPublic();
+        // Check if this is a new session that we initiated
+        if (session.isNewSession()) {
+            // Get session details for X3DH handshake
+            String ephemeralKey = session.getEphemeralKey();
+            String preKey = session.getPreKey();
+            String identityKey = CryptoManager.getInstance().getIdentityKeyPublic();
 
-            // Get ephemeral key from session (this should be stored in the DB when session is created)
-            if (session.getEphemeralKey() != null && session.getPreKey() != null) {
+            // Get device ID for the recipient
+
+            String recipientDeviceId = session.getDeviceId();
+
+            if (ephemeralKey != null && identityKey != null && recipientDeviceId != null) {
                 // Use X3DH handshake for the first message
                 protocolClient.initiateX3DHHandshake(
                         deviceId,
-                        session.getDeviceId(), // The recipient's device ID
+                        recipientDeviceId,
                         identityKey,
-                        session.getEphemeralKey(),
-                        session.getPreKey(), // The recipient's prekey used for this session
+                        ephemeralKey,
+                        preKey,
                         encryptedMessage,
                         new ProtocolClient.SendMessageCallback() {
                             @Override
                             public void onSuccess() {
                                 // Mark message as sent
                                 dbHelper.markMessageSent(messageId);
+                                // Mark session as no longer new
+                                dbHelper.markSessionAsNotNew(sessionId);
+
                                 mainHandler.post(() -> {
                                     loadMessages();
                                     statusTextView.setText("Message sent with X3DH handshake");
@@ -219,6 +225,7 @@ public class ChatActivity extends AppCompatActivity implements ProtocolClient.Me
                         });
             } else {
                 Log.e(TAG,"Session lacks required key information!");
+                throw new RuntimeException("Session lacks required key information!");
             }
         } else {
             // Regular message for established session
@@ -294,6 +301,7 @@ public class ChatActivity extends AppCompatActivity implements ProtocolClient.Me
     private void processMessages(JSONArray messages) {
         try {
             boolean newMessagesForCurrentChat = false;
+            CryptoManager cryptoManager = CryptoManager.getInstance();
 
             for (int i = 0; i < messages.length(); i++) {
                 JSONObject message = messages.getJSONObject(i);
@@ -335,7 +343,7 @@ public class ChatActivity extends AppCompatActivity implements ProtocolClient.Me
                             String targetPrekey = data.getString("targetprekey");
 
                             // Process the X3DH session
-                            String newSessionId = CryptoManager.getInstance().processSession(
+                            String newSessionId = cryptoManager.processSession(
                                     recipientId, senderId, identityKey, sessionKey, targetPrekey);
 
                             if (newSessionId != null) {
@@ -345,10 +353,14 @@ public class ChatActivity extends AppCompatActivity implements ProtocolClient.Me
                         }
 
                         // Try to decrypt with current session
-                        String decryptedMessage = CryptoManager.getInstance()
-                                .decryptMessage(sessionId, encryptedMessage);
+                        String decryptedMessage = cryptoManager.decryptMessage(sessionId, encryptedMessage);
 
                         if (decryptedMessage != null) {
+                            // If this was a new session and we received a message, mark it as not new
+                            if (dbHelper.getSessionDetail(sessionId).isNewSession()) {
+                                dbHelper.markSessionAsNotNew(sessionId);
+                            }
+
                             // Store message
                             dbHelper.storeMessage(sessionId, senderId, decryptedMessage, false);
                             newMessagesForCurrentChat = true;

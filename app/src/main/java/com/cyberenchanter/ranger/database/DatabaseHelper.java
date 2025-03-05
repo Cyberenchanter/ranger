@@ -65,6 +65,8 @@ public class DatabaseHelper extends SQLiteOpenHelper {
                     COLUMN_DEVICE_ID + " TEXT NOT NULL, " +
                     COLUMN_SESSION_KEY + " TEXT NOT NULL, " +
                     COLUMN_EPHEMERAL_KEY + " TEXT, " +
+                    "prekey TEXT, " +
+                    "is_new_session INTEGER DEFAULT 1, " +
                     COLUMN_CREATED_AT + " INTEGER DEFAULT (strftime('%s', 'now')))";
 
     private static final String CREATE_TABLE_MESSAGES =
@@ -171,20 +173,6 @@ public class DatabaseHelper extends SQLiteOpenHelper {
     /**
      * Store a session
      */
-    public long storeSessionWithUsername(String sessionId, String username, String deviceId, String sessionKey, String ephemeralKey) {
-        SQLiteDatabase db = getWritableDatabase();
-        ContentValues values = new ContentValues();
-        values.put(COLUMN_SESSION_ID, sessionId);
-        values.put(COLUMN_RECIPIENT_ID, username); // Store the username here
-        values.put("device_id", deviceId); // Add a new column for device ID
-        values.put(COLUMN_SESSION_KEY, sessionKey);
-        values.put(COLUMN_EPHEMERAL_KEY, ephemeralKey);
-
-        long id = db.insertWithOnConflict(TABLE_SESSIONS, null, values,
-                SQLiteDatabase.CONFLICT_REPLACE);
-        Log.d(TAG, "Stored session with ID: " + sessionId + " for user: " + username);
-        return id;
-    }
 
     /**
      * Get a session key by session ID
@@ -398,7 +386,8 @@ public class DatabaseHelper extends SQLiteOpenHelper {
         Cursor cursor = db.query(
                 TABLE_SESSIONS,
                 new String[]{COLUMN_SESSION_ID, COLUMN_RECIPIENT_ID, COLUMN_DEVICE_ID,
-                        COLUMN_SESSION_KEY, COLUMN_EPHEMERAL_KEY, "prekey", COLUMN_CREATED_AT},
+                        COLUMN_SESSION_KEY, COLUMN_EPHEMERAL_KEY, "prekey",
+                        "is_new_session", COLUMN_CREATED_AT},
                 COLUMN_SESSION_ID + " = ?",
                 new String[]{sessionId},
                 null, null, null);
@@ -411,6 +400,7 @@ public class DatabaseHelper extends SQLiteOpenHelper {
                     cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_SESSION_KEY)),
                     cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_EPHEMERAL_KEY)),
                     cursor.getString(cursor.getColumnIndexOrThrow("prekey")),
+                    cursor.getInt(cursor.getColumnIndexOrThrow("is_new_session")) == 1,
                     cursor.getLong(cursor.getColumnIndexOrThrow(COLUMN_CREATED_AT))
             );
             cursor.close();
@@ -419,6 +409,41 @@ public class DatabaseHelper extends SQLiteOpenHelper {
         return session;
     }
 
+    // Add method to mark a session as no longer new
+    public void markSessionAsNotNew(String sessionId) {
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues values = new ContentValues();
+        values.put("is_new_session", 0);
+
+        db.update(
+                TABLE_SESSIONS,
+                values,
+                COLUMN_SESSION_ID + " = ?",
+                new String[]{sessionId});
+
+        Log.d(TAG, "Session marked as not new: " + sessionId);
+    }
+
+    // Update the storeSessionWithPreKey method to include the isNewSession parameter
+    public long storeSession(String sessionId, String username, String deviceId,
+                                       String sessionKey, String ephemeralKey, String preKey,
+                                       boolean isNewSession) {
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues values = new ContentValues();
+        values.put(COLUMN_SESSION_ID, sessionId);
+        values.put(COLUMN_RECIPIENT_ID, username);
+        values.put(COLUMN_DEVICE_ID, deviceId);
+        values.put(COLUMN_SESSION_KEY, sessionKey);
+        values.put(COLUMN_EPHEMERAL_KEY, ephemeralKey);
+        values.put("prekey", preKey);
+        values.put("is_new_session", isNewSession ? 1 : 0);
+
+        long id = db.insertWithOnConflict(TABLE_SESSIONS, null, values,
+                SQLiteDatabase.CONFLICT_REPLACE);
+        Log.d(TAG, "Stored session with ID: " + sessionId + " for user: " + username
+                + " (new session: " + isNewSession + ")");
+        return id;
+    }
     /**
      * Invalidate a session when reset is requested
      */
@@ -436,25 +461,6 @@ public class DatabaseHelper extends SQLiteOpenHelper {
         Log.d(TAG, "Session invalidated: " + sessionId);
     }
 
-    /**
-     * Store a session with prekey information for X3DH
-     */
-    public long storeSessionWithPreKey(String sessionId, String username, String deviceId,
-                                       String sessionKey, String ephemeralKey, String preKey) {
-        SQLiteDatabase db = getWritableDatabase();
-        ContentValues values = new ContentValues();
-        values.put(COLUMN_SESSION_ID, sessionId);
-        values.put(COLUMN_RECIPIENT_ID, username);
-        values.put(COLUMN_DEVICE_ID, deviceId);
-        values.put(COLUMN_SESSION_KEY, sessionKey);
-        values.put(COLUMN_EPHEMERAL_KEY, ephemeralKey);
-        values.put("prekey", preKey);
-
-        long id = db.insertWithOnConflict(TABLE_SESSIONS, null, values,
-                SQLiteDatabase.CONFLICT_REPLACE);
-        Log.d(TAG, "Stored session with ID: " + sessionId + " for user: " + username);
-        return id;
-    }
     /**
      * Message model class
      */
@@ -546,16 +552,19 @@ public class DatabaseHelper extends SQLiteOpenHelper {
         private String sessionKey;
         private String ephemeralKey;
         private String preKey;
+        private boolean isNewSession;
         private long timestamp;
 
         public Session(String sessionId, String recipientId, String deviceId,
-                       String sessionKey, String ephemeralKey, String preKey, long timestamp) {
+                       String sessionKey, String ephemeralKey, String preKey,
+                       boolean isNewSession, long timestamp) {
             this.sessionId = sessionId;
             this.recipientId = recipientId;
             this.deviceId = deviceId;
             this.sessionKey = sessionKey;
             this.ephemeralKey = ephemeralKey;
             this.preKey = preKey;
+            this.isNewSession = isNewSession;
             this.timestamp = timestamp;
         }
 
@@ -583,8 +592,13 @@ public class DatabaseHelper extends SQLiteOpenHelper {
             return preKey;
         }
 
+        public boolean isNewSession() {
+            return isNewSession;
+        }
+
         public long getTimestamp() {
             return timestamp;
         }
     }
+
 }
