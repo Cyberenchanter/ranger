@@ -1,0 +1,475 @@
+package com.cyberenchanter.ranger.database;
+
+import android.content.ContentValues;
+import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteOpenHelper;
+import android.util.Log;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * SQLite database helper for managing encrypted messages and cryptographic keys
+ */
+public class DatabaseHelper extends SQLiteOpenHelper {
+    private static final String TAG = "DatabaseHelper";
+
+    // Database information
+    private static final String DATABASE_NAME = "ranger_crypto.db";
+    private static final int DATABASE_VERSION = 1;
+
+    // Tables
+    private static final String TABLE_PREKEYS = "prekeys";
+    private static final String TABLE_SESSIONS = "sessions";
+    private static final String TABLE_MESSAGES = "messages";
+
+    // Common columns
+    private static final String COLUMN_ID = "id";
+    private static final String COLUMN_CREATED_AT = "created_at";
+
+    // Pre-keys table columns
+    private static final String COLUMN_PUBLIC_KEY = "public_key";
+    private static final String COLUMN_PRIVATE_KEY = "private_key";
+    private static final String COLUMN_USED = "used";
+
+    // Sessions table columns
+    private static final String COLUMN_SESSION_ID = "session_id";
+    private static final String COLUMN_RECIPIENT_ID = "recipient_id";
+    private static final String COLUMN_SESSION_KEY = "session_key";
+    private static final String COLUMN_EPHEMERAL_KEY = "ephemeral_key";
+
+    // Messages table columns
+    private static final String COLUMN_SENDER_ID = "sender_id";
+    private static final String COLUMN_CONTENT = "content";
+    private static final String COLUMN_SENT = "sent";
+    private static final String COLUMN_TIMESTAMP = "timestamp";
+    private static final String COLUMN_READ = "read";
+
+    // SQL statements to create tables
+    private static final String CREATE_TABLE_PREKEYS =
+            "CREATE TABLE " + TABLE_PREKEYS + " (" +
+                    COLUMN_ID + " INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                    COLUMN_PUBLIC_KEY + " TEXT NOT NULL, " +
+                    COLUMN_PRIVATE_KEY + " TEXT NOT NULL, " +
+                    COLUMN_USED + " INTEGER DEFAULT 0, " +
+                    COLUMN_CREATED_AT + " INTEGER DEFAULT (strftime('%s', 'now')))";
+
+    private static final String CREATE_TABLE_SESSIONS =
+            "CREATE TABLE " + TABLE_SESSIONS + " (" +
+                    COLUMN_ID + " INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                    COLUMN_SESSION_ID + " TEXT UNIQUE NOT NULL, " +
+                    COLUMN_RECIPIENT_ID + " TEXT NOT NULL, " +
+                    COLUMN_SESSION_KEY + " TEXT NOT NULL, " +
+                    COLUMN_EPHEMERAL_KEY + " TEXT, " +
+                    COLUMN_CREATED_AT + " INTEGER DEFAULT (strftime('%s', 'now')))";
+
+    private static final String CREATE_TABLE_MESSAGES =
+            "CREATE TABLE " + TABLE_MESSAGES + " (" +
+                    COLUMN_ID + " INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                    COLUMN_SESSION_ID + " TEXT NOT NULL, " +
+                    COLUMN_SENDER_ID + " TEXT NOT NULL, " +
+                    COLUMN_CONTENT + " TEXT NOT NULL, " +
+                    COLUMN_SENT + " INTEGER DEFAULT 0, " +
+                    COLUMN_READ + " INTEGER DEFAULT 0, " +
+                    COLUMN_TIMESTAMP + " INTEGER DEFAULT (strftime('%s', 'now')))";
+
+    // Constructor
+    public DatabaseHelper(Context context) {
+        super(context, DATABASE_NAME, null, DATABASE_VERSION);
+    }
+
+    @Override
+    public void onCreate(SQLiteDatabase db) {
+        db.execSQL(CREATE_TABLE_PREKEYS);
+        db.execSQL(CREATE_TABLE_SESSIONS);
+        db.execSQL(CREATE_TABLE_MESSAGES);
+    }
+
+    @Override
+    public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+        // In a real app, you would implement proper migration strategies
+        db.execSQL("DROP TABLE IF EXISTS " + TABLE_PREKEYS);
+        db.execSQL("DROP TABLE IF EXISTS " + TABLE_SESSIONS);
+        db.execSQL("DROP TABLE IF EXISTS " + TABLE_MESSAGES);
+        onCreate(db);
+    }
+
+    /**
+     * Store a pre-key pair
+     */
+    public long storePreKey(String publicKey, String privateKey) {
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues values = new ContentValues();
+        values.put(COLUMN_PUBLIC_KEY, publicKey);
+        values.put(COLUMN_PRIVATE_KEY, privateKey);
+
+        long id = db.insert(TABLE_PREKEYS, null, values);
+        Log.d(TAG, "Stored pre-key with ID: " + id);
+        return id;
+    }
+
+    /**
+     * Get a pre-key private key by its public key
+     */
+    public String getPreKeyPrivate(String publicKey) {
+        SQLiteDatabase db = getReadableDatabase();
+        String privateKey = null;
+
+        Cursor cursor = db.query(
+                TABLE_PREKEYS,
+                new String[]{COLUMN_PRIVATE_KEY},
+                COLUMN_PUBLIC_KEY + " = ? AND " + COLUMN_USED + " = 0",
+                new String[]{publicKey},
+                null, null, null);
+
+        if (cursor != null && cursor.moveToFirst()) {
+            privateKey = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_PRIVATE_KEY));
+            cursor.close();
+        }
+
+        return privateKey;
+    }
+
+    /**
+     * Mark a pre-key as used
+     */
+    public void markPreKeyUsed(String publicKey) {
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues values = new ContentValues();
+        values.put(COLUMN_USED, 1);
+
+        db.update(
+                TABLE_PREKEYS,
+                values,
+                COLUMN_PUBLIC_KEY + " = ?",
+                new String[]{publicKey});
+    }
+
+    /**
+     * Get the number of unused pre-keys
+     */
+    public int getUnusedPreKeyCount() {
+        SQLiteDatabase db = getReadableDatabase();
+        int count = 0;
+
+        Cursor cursor = db.rawQuery(
+                "SELECT COUNT(*) FROM " + TABLE_PREKEYS + " WHERE " + COLUMN_USED + " = 0",
+                null);
+
+        if (cursor != null && cursor.moveToFirst()) {
+            count = cursor.getInt(0);
+            cursor.close();
+        }
+
+        return count;
+    }
+
+    /**
+     * Store a session
+     */
+    public long storeSession(String sessionId, String recipientId, String sessionKey, String ephemeralKey) {
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues values = new ContentValues();
+        values.put(COLUMN_SESSION_ID, sessionId);
+        values.put(COLUMN_RECIPIENT_ID, recipientId);
+        values.put(COLUMN_SESSION_KEY, sessionKey);
+        values.put(COLUMN_EPHEMERAL_KEY, ephemeralKey);
+
+        long id = db.insertWithOnConflict(TABLE_SESSIONS, null, values,
+                SQLiteDatabase.CONFLICT_REPLACE);
+        Log.d(TAG, "Stored session with ID: " + sessionId);
+        return id;
+    }
+
+    /**
+     * Get a session key by session ID
+     */
+    public String getSessionKey(String sessionId) {
+        SQLiteDatabase db = getReadableDatabase();
+        String sessionKey = null;
+
+        Cursor cursor = db.query(
+                TABLE_SESSIONS,
+                new String[]{COLUMN_SESSION_KEY},
+                COLUMN_SESSION_ID + " = ?",
+                new String[]{sessionId},
+                null, null, null);
+
+        if (cursor != null && cursor.moveToFirst()) {
+            sessionKey = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_SESSION_KEY));
+            cursor.close();
+        }
+
+        return sessionKey;
+    }
+
+    /**
+     * Get a session ID by recipient ID
+     */
+    public String getSessionByRecipientId(String recipientId) {
+        SQLiteDatabase db = getReadableDatabase();
+        String sessionId = null;
+
+        Cursor cursor = db.query(
+                TABLE_SESSIONS,
+                new String[]{COLUMN_SESSION_ID},
+                COLUMN_RECIPIENT_ID + " = ?",
+                new String[]{recipientId},
+                null, null, COLUMN_CREATED_AT + " DESC");
+
+        if (cursor != null && cursor.moveToFirst()) {
+            sessionId = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_SESSION_ID));
+            cursor.close();
+        }
+
+        return sessionId;
+    }
+
+    /**
+     * List all active sessions
+     */
+    public List<String[]> listSessions() {
+        SQLiteDatabase db = getReadableDatabase();
+        List<String[]> sessions = new ArrayList<>();
+
+        Cursor cursor = db.query(
+                TABLE_SESSIONS,
+                new String[]{COLUMN_SESSION_ID, COLUMN_RECIPIENT_ID},
+                null, null, null, null, COLUMN_CREATED_AT + " DESC");
+
+        if (cursor != null) {
+            int sessionIdIndex = cursor.getColumnIndexOrThrow(COLUMN_SESSION_ID);
+            int recipientIdIndex = cursor.getColumnIndexOrThrow(COLUMN_RECIPIENT_ID);
+
+            while (cursor.moveToNext()) {
+                String[] session = new String[2];
+                session[0] = cursor.getString(sessionIdIndex);
+                session[1] = cursor.getString(recipientIdIndex);
+                sessions.add(session);
+            }
+
+            cursor.close();
+        }
+
+        return sessions;
+    }
+
+    /**
+     * Store a message
+     */
+    public long storeMessage(String sessionId, String senderId, String content, boolean sent) {
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues values = new ContentValues();
+        values.put(COLUMN_SESSION_ID, sessionId);
+        values.put(COLUMN_SENDER_ID, senderId);
+        values.put(COLUMN_CONTENT, content);
+        values.put(COLUMN_SENT, sent ? 1 : 0);
+
+        long id = db.insert(TABLE_MESSAGES, null, values);
+        Log.d(TAG, "Stored message with ID: " + id);
+        return id;
+    }
+
+    /**
+     * Update a message as sent
+     */
+    public void markMessageSent(long messageId) {
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues values = new ContentValues();
+        values.put(COLUMN_SENT, 1);
+
+        db.update(
+                TABLE_MESSAGES,
+                values,
+                COLUMN_ID + " = ?",
+                new String[]{String.valueOf(messageId)});
+    }
+
+    /**
+     * Mark message as read
+     */
+    public void markMessageRead(long messageId) {
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues values = new ContentValues();
+        values.put(COLUMN_READ, 1);
+
+        db.update(
+                TABLE_MESSAGES,
+                values,
+                COLUMN_ID + " = ?",
+                new String[]{String.valueOf(messageId)});
+    }
+
+    /**
+     * Get messages for a specific session
+     */
+    public List<Message> getMessagesForSession(String sessionId) {
+        SQLiteDatabase db = getReadableDatabase();
+        List<Message> messages = new ArrayList<>();
+
+        Cursor cursor = db.query(
+                TABLE_MESSAGES,
+                new String[]{COLUMN_ID, COLUMN_SENDER_ID, COLUMN_CONTENT,
+                        COLUMN_SENT, COLUMN_READ, COLUMN_TIMESTAMP},
+                COLUMN_SESSION_ID + " = ?",
+                new String[]{sessionId},
+                null, null, COLUMN_TIMESTAMP + " ASC");
+
+        if (cursor != null) {
+            int idIndex = cursor.getColumnIndexOrThrow(COLUMN_ID);
+            int senderIdIndex = cursor.getColumnIndexOrThrow(COLUMN_SENDER_ID);
+            int contentIndex = cursor.getColumnIndexOrThrow(COLUMN_CONTENT);
+            int sentIndex = cursor.getColumnIndexOrThrow(COLUMN_SENT);
+            int readIndex = cursor.getColumnIndexOrThrow(COLUMN_READ);
+            int timestampIndex = cursor.getColumnIndexOrThrow(COLUMN_TIMESTAMP);
+
+            while (cursor.moveToNext()) {
+                Message message = new Message(
+                        cursor.getLong(idIndex),
+                        cursor.getString(senderIdIndex),
+                        cursor.getString(contentIndex),
+                        cursor.getInt(sentIndex) == 1,
+                        cursor.getInt(readIndex) == 1,
+                        cursor.getLong(timestampIndex)
+                );
+                messages.add(message);
+            }
+
+            cursor.close();
+        }
+
+        return messages;
+    }
+
+    /**
+     * Get all sessions with latest message
+     */
+    public List<Conversation> getAllConversations() {
+        SQLiteDatabase db = getReadableDatabase();
+        List<Conversation> conversations = new ArrayList<>();
+
+        // This is a complex query that joins sessions with the latest message for each
+        String query =
+                "SELECT s." + COLUMN_SESSION_ID + ", " +
+                        "s." + COLUMN_RECIPIENT_ID + ", " +
+                        "m." + COLUMN_CONTENT + ", " +
+                        "m." + COLUMN_TIMESTAMP + ", " +
+                        "COUNT(CASE WHEN m." + COLUMN_READ + " = 0 THEN 1 END) AS unread_count " +
+                        "FROM " + TABLE_SESSIONS + " s " +
+                        "LEFT JOIN " + TABLE_MESSAGES + " m ON s." + COLUMN_SESSION_ID + " = m." + COLUMN_SESSION_ID + " " +
+                        "GROUP BY s." + COLUMN_SESSION_ID + " " +
+                        "ORDER BY m." + COLUMN_TIMESTAMP + " DESC";
+
+        Cursor cursor = db.rawQuery(query, null);
+
+        if (cursor != null) {
+            int sessionIdIndex = cursor.getColumnIndexOrThrow(COLUMN_SESSION_ID);
+            int recipientIdIndex = cursor.getColumnIndexOrThrow(COLUMN_RECIPIENT_ID);
+            int contentIndex = cursor.getColumnIndexOrThrow(COLUMN_CONTENT);
+            int timestampIndex = cursor.getColumnIndexOrThrow(COLUMN_TIMESTAMP);
+            int unreadCountIndex = cursor.getColumnIndexOrThrow("unread_count");
+
+            while (cursor.moveToNext()) {
+                Conversation conversation = new Conversation(
+                        cursor.getString(sessionIdIndex),
+                        cursor.getString(recipientIdIndex),
+                        cursor.getString(contentIndex),
+                        cursor.getLong(timestampIndex),
+                        cursor.getInt(unreadCountIndex)
+                );
+                conversations.add(conversation);
+            }
+
+            cursor.close();
+        }
+
+        return conversations;
+    }
+
+    /**
+     * Message model class
+     */
+    public static class Message {
+        private long id;
+        private String senderId;
+        private String content;
+        private boolean sent;
+        private boolean read;
+        private long timestamp;
+
+        public Message(long id, String senderId, String content, boolean sent, boolean read, long timestamp) {
+            this.id = id;
+            this.senderId = senderId;
+            this.content = content;
+            this.sent = sent;
+            this.read = read;
+            this.timestamp = timestamp;
+        }
+
+        public long getId() {
+            return id;
+        }
+
+        public String getSenderId() {
+            return senderId;
+        }
+
+        public String getContent() {
+            return content;
+        }
+
+        public boolean isSent() {
+            return sent;
+        }
+
+        public boolean isRead() {
+            return read;
+        }
+
+        public long getTimestamp() {
+            return timestamp;
+        }
+    }
+
+    /**
+     * Conversation model class
+     */
+    public static class Conversation {
+        private String sessionId;
+        private String recipientId;
+        private String lastMessage;
+        private long timestamp;
+        private int unreadCount;
+
+        public Conversation(String sessionId, String recipientId, String lastMessage,
+                            long timestamp, int unreadCount) {
+            this.sessionId = sessionId;
+            this.recipientId = recipientId;
+            this.lastMessage = lastMessage;
+            this.timestamp = timestamp;
+            this.unreadCount = unreadCount;
+        }
+
+        public String getSessionId() {
+            return sessionId;
+        }
+
+        public String getRecipientId() {
+            return recipientId;
+        }
+
+        public String getLastMessage() {
+            return lastMessage;
+        }
+
+        public long getTimestamp() {
+            return timestamp;
+        }
+
+        public int getUnreadCount() {
+            return unreadCount;
+        }
+    }
+}

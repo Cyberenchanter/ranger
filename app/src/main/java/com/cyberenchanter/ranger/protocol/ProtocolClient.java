@@ -3,12 +3,16 @@ package com.cyberenchanter.ranger.protocol;
 import android.content.Context;
 import android.util.Log;
 
+import com.cyberenchanter.ranger.crypto.CryptoManager;
+
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -79,6 +83,30 @@ public class ProtocolClient {
         void onConnectionStateChanged(ConnectionState newState, String reason);
     }
 
+    public interface PreKeyUploadCallback {
+        void onSuccess(int storedCount);
+        void onFailure(String errorMessage);
+    }
+
+    public interface PreKeyCountCallback {
+        void onSuccess(int count);
+        void onFailure(String errorMessage);
+    }
+
+    public interface PreKeyFetchCallback {
+        void onSuccess(JSONObject prekeys);
+        void onFailure(String errorMessage);
+    }
+
+    public interface SendMessageCallback {
+        void onSuccess();
+        void onFailure(String errorMessage);
+    }
+
+    public interface GetMessagesCallback {
+        void onSuccess(JSONArray messages, int count);
+        void onFailure(String errorMessage);
+    }
     private MessageCallback messageCallback;
 
     /**
@@ -546,6 +574,250 @@ public class ProtocolClient {
         }
     }
 
+    public void registerPreKeys(List<String> preKeys, String deviceId, PreKeyUploadCallback callback) {
+        try {
+            JSONObject request = new JSONObject();
+            request.put("type", "request");
+            request.put("operation", "register_prekeys");
+            request.put("deviceid", deviceId);
+            JSONObject data = new JSONObject();
+            JSONArray preKeysArray = new JSONArray();
+
+            for (String preKey : preKeys) {
+                JSONObject preKeyObj = new JSONObject();
+                preKeyObj.put("prekey", preKey);
+                preKeysArray.put(preKeyObj);
+            }
+
+            data.put("preKeys", preKeysArray);
+            request.put("data", data);
+            String signature = CryptoManager.getInstance().signRequest(request);
+            request.put("signature", signature);
+            sendRequest(request).thenAccept(response -> {
+                try {
+                    String type = response.getString("type");
+                    if ("error".equals(type)) {
+                        JSONObject responseData = response.optJSONObject("data");
+                        if (responseData != null) {
+                            callback.onFailure(responseData.optString("message", "Prekey Registration failed"));
+                        } else {
+                            callback.onFailure("Registration failed");
+                        }
+                        return;
+                    }
+
+                    JSONObject responseData = response.getJSONObject("data");
+                    boolean success = responseData.optBoolean("success", false);
+                    int storedCount = responseData.optInt("storedCount", 0);
+
+                    if (success) {
+                        callback.onSuccess(storedCount);
+                    } else {
+                        String message = responseData.optString("message", "Registration failed");
+                        callback.onFailure(message);
+                    }
+                } catch (JSONException e) {
+                    Log.e(TAG, "Error parsing prekey registration response", e);
+                    callback.onFailure("Error parsing server response");
+                }
+            }).exceptionally(e -> {
+                Log.e(TAG, "Prekey registration request failed", e);
+                callback.onFailure("Network error: " + e.getMessage());
+                return null;
+            });
+        } catch (Exception e) {
+            Log.e(TAG, "Error creating prekey registration request", e);
+            callback.onFailure("Error creating registration request");
+        }
+    }
+
+    // Get prekey count
+    public void getPreKeyCount(String deviceId, final PreKeyCountCallback callback) {
+        try {
+            JSONObject request = new JSONObject();
+            request.put("type", "request");
+            request.put("operation", "get_prekey_count");
+            request.put("deviceid", deviceId);
+            String signature = CryptoManager.getInstance().signRequest(request);
+            request.put("signature", signature);
+            sendRequest(request).thenAccept(response -> {
+                try {
+                    String type = response.getString("type");
+                    if ("error".equals(type)) {
+                        JSONObject responseData = response.optJSONObject("data");
+                        if (responseData != null) {
+                            callback.onFailure(responseData.optString("message", "Get prekey count failed"));
+                        } else {
+                            callback.onFailure("Get prekey count failed");
+                        }
+                        return;
+                    }
+
+                    JSONObject responseData = response.getJSONObject("data");
+                    int count = responseData.optInt("count", 0);
+                    callback.onSuccess(count);
+                } catch (JSONException e) {
+                    Log.e(TAG, "Error parsing prekey count response", e);
+                    callback.onFailure("Error parsing server response");
+                }
+            }).exceptionally(e -> {
+                Log.e(TAG, "Prekey count request failed", e);
+                callback.onFailure("Network error: " + e.getMessage());
+                return null;
+            });
+        } catch (Exception e) {
+            Log.e(TAG, "Error creating prekey count request", e);
+            callback.onFailure("Error creating request");
+        }
+    }
+
+    // Get prekeys for a user
+    public void getPreKeys(String userId, String deviceId, final PreKeyFetchCallback callback) {
+        try {
+            JSONObject request = new JSONObject();
+            request.put("type", "request");
+            request.put("operation", "get_prekeys");
+            request.put("deviceid", deviceId);
+
+            JSONObject data = new JSONObject();
+            data.put("userId", userId);
+
+            request.put("data", data);
+
+            // Sign the request
+            String signature = CryptoManager.getInstance().signRequest(request);
+            request.put("signature", signature);
+            sendRequest(request).thenAccept(response -> {
+                try {
+                    String type = response.getString("type");
+                    if ("error".equals(type)) {
+                        JSONObject responseData = response.optJSONObject("data");
+                        if (responseData != null) {
+                            callback.onFailure(responseData.optString("message", "Get prekeys failed"));
+                        } else {
+                            callback.onFailure("Get prekeys failed");
+                        }
+                        return;
+                    }
+
+                    JSONObject responseData = response.getJSONObject("data");
+                    callback.onSuccess(responseData);
+                } catch (JSONException e) {
+                    Log.e(TAG, "Error parsing prekeys response", e);
+                    callback.onFailure("Error parsing server response");
+                }
+            }).exceptionally(e -> {
+                Log.e(TAG, "Get prekeys request failed", e);
+                callback.onFailure("Network error: " + e.getMessage());
+                return null;
+            });
+        } catch (Exception e) {
+            Log.e(TAG, "Error creating get prekeys request", e);
+            callback.onFailure("Error creating request");
+        }
+    }
+
+    // Send a message
+    public void sendMessage(String recipientId, String encryptedMessage, String deviceId, final SendMessageCallback callback) {
+        try {
+            JSONObject request = new JSONObject();
+            request.put("type", "request");
+            request.put("operation", "send_message");
+            request.put("deviceid", deviceId);
+
+            JSONObject data = new JSONObject();
+            data.put("recipientId", recipientId);
+            data.put("encryptedMessage", encryptedMessage);
+
+            request.put("data", data);
+
+            // Sign the request
+            String signature = CryptoManager.getInstance().signRequest(request);
+            request.put("signature", signature);
+            sendRequest(request).thenAccept(response -> {
+                try {
+                    String type = response.getString("type");
+                    if ("error".equals(type)) {
+                        JSONObject responseData = response.optJSONObject("data");
+                        if (responseData != null) {
+                            callback.onFailure(responseData.optString("message", "Send message failed"));
+                        } else {
+                            callback.onFailure("Send message failed");
+                        }
+                        return;
+                    }
+
+                    JSONObject responseData = response.getJSONObject("data");
+                    boolean success = responseData.optBoolean("success", false);
+
+                    if (success) {
+                        callback.onSuccess();
+                    } else {
+                        String message = responseData.optString("message", "Send message failed");
+                        callback.onFailure(message);
+                    }
+                } catch (JSONException e) {
+                    Log.e(TAG, "Error parsing send message response", e);
+                    callback.onFailure("Error parsing server response");
+                }
+            }).exceptionally(e -> {
+                Log.e(TAG, "Send message request failed", e);
+                callback.onFailure("Network error: " + e.getMessage());
+                return null;
+            });
+        } catch (Exception e) {
+            Log.e(TAG, "Error creating send message request", e);
+            callback.onFailure("Error creating request");
+        }
+    }
+
+    // Get pending messages
+    public void getMessages(String deviceId, final GetMessagesCallback callback) {
+        try {
+            JSONObject request = new JSONObject();
+            request.put("type", "request");
+            request.put("operation", "get_messages");
+            request.put("deviceid", deviceId);
+
+            // Sign the request
+            String signature = CryptoManager.getInstance().signRequest(request);
+            request.put("signature", signature);
+            sendRequest(request).thenAccept(response -> {
+                try {
+                    String type = response.getString("type");
+                    if ("error".equals(type)) {
+                        JSONObject responseData = response.optJSONObject("data");
+                        if (responseData != null) {
+                            callback.onFailure(responseData.optString("message", "Get messages failed"));
+                        } else {
+                            callback.onFailure("Get messages failed");
+                        }
+                        return;
+                    }
+
+                    JSONObject responseData = response.getJSONObject("data");
+                    JSONArray messages = responseData.optJSONArray("messages");
+                    int count = responseData.optInt("count", 0);
+
+                    if (messages != null) {
+                        callback.onSuccess(messages, count);
+                    } else {
+                        callback.onSuccess(new JSONArray(), 0);
+                    }
+                } catch (JSONException e) {
+                    Log.e(TAG, "Error parsing get messages response", e);
+                    callback.onFailure("Error parsing server response");
+                }
+            }).exceptionally(e -> {
+                Log.e(TAG, "Get messages request failed", e);
+                callback.onFailure("Network error: " + e.getMessage());
+                return null;
+            });
+        } catch (Exception e) {
+            Log.e(TAG, "Error creating get messages request", e);
+            callback.onFailure("Error creating request");
+        }
+    }
     /**
      * Ensure we have a connection before proceeding with an operation.
      * This will reconnect if necessary.
