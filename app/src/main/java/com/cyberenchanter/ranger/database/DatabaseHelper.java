@@ -391,6 +391,70 @@ public class DatabaseHelper extends SQLiteOpenHelper {
         return conversations;
     }
 
+    public Session getSessionDetail(String sessionId) {
+        SQLiteDatabase db = getReadableDatabase();
+        Session session = null;
+
+        Cursor cursor = db.query(
+                TABLE_SESSIONS,
+                new String[]{COLUMN_SESSION_ID, COLUMN_RECIPIENT_ID, COLUMN_DEVICE_ID,
+                        COLUMN_SESSION_KEY, COLUMN_EPHEMERAL_KEY, "prekey", COLUMN_CREATED_AT},
+                COLUMN_SESSION_ID + " = ?",
+                new String[]{sessionId},
+                null, null, null);
+
+        if (cursor != null && cursor.moveToFirst()) {
+            session = new Session(
+                    cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_SESSION_ID)),
+                    cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_RECIPIENT_ID)),
+                    cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_DEVICE_ID)),
+                    cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_SESSION_KEY)),
+                    cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_EPHEMERAL_KEY)),
+                    cursor.getString(cursor.getColumnIndexOrThrow("prekey")),
+                    cursor.getLong(cursor.getColumnIndexOrThrow(COLUMN_CREATED_AT))
+            );
+            cursor.close();
+        }
+
+        return session;
+    }
+
+    /**
+     * Invalidate a session when reset is requested
+     */
+    public void invalidateSession(String sessionId) {
+        SQLiteDatabase db = getWritableDatabase();
+
+        // Option 1: Delete the session
+        db.delete(TABLE_SESSIONS, COLUMN_SESSION_ID + " = ?", new String[]{sessionId});
+
+        // Option 2: Alternatively, you could mark it as invalid instead of deleting
+        // ContentValues values = new ContentValues();
+        // values.put("is_valid", 0);
+        // db.update(TABLE_SESSIONS, values, COLUMN_SESSION_ID + " = ?", new String[]{sessionId});
+
+        Log.d(TAG, "Session invalidated: " + sessionId);
+    }
+
+    /**
+     * Store a session with prekey information for X3DH
+     */
+    public long storeSessionWithPreKey(String sessionId, String username, String deviceId,
+                                       String sessionKey, String ephemeralKey, String preKey) {
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues values = new ContentValues();
+        values.put(COLUMN_SESSION_ID, sessionId);
+        values.put(COLUMN_RECIPIENT_ID, username);
+        values.put(COLUMN_DEVICE_ID, deviceId);
+        values.put(COLUMN_SESSION_KEY, sessionKey);
+        values.put(COLUMN_EPHEMERAL_KEY, ephemeralKey);
+        values.put("prekey", preKey);
+
+        long id = db.insertWithOnConflict(TABLE_SESSIONS, null, values,
+                SQLiteDatabase.CONFLICT_REPLACE);
+        Log.d(TAG, "Stored session with ID: " + sessionId + " for user: " + username);
+        return id;
+    }
     /**
      * Message model class
      */
@@ -473,6 +537,54 @@ public class DatabaseHelper extends SQLiteOpenHelper {
 
         public int getUnreadCount() {
             return unreadCount;
+        }
+    }
+    public static class Session {
+        private String sessionId;
+        private String recipientId;
+        private String deviceId;
+        private String sessionKey;
+        private String ephemeralKey;
+        private String preKey;
+        private long timestamp;
+
+        public Session(String sessionId, String recipientId, String deviceId,
+                       String sessionKey, String ephemeralKey, String preKey, long timestamp) {
+            this.sessionId = sessionId;
+            this.recipientId = recipientId;
+            this.deviceId = deviceId;
+            this.sessionKey = sessionKey;
+            this.ephemeralKey = ephemeralKey;
+            this.preKey = preKey;
+            this.timestamp = timestamp;
+        }
+
+        public String getSessionId() {
+            return sessionId;
+        }
+
+        public String getRecipientId() {
+            return recipientId;
+        }
+
+        public String getDeviceId() {
+            return deviceId;
+        }
+
+        public String getSessionKey() {
+            return sessionKey;
+        }
+
+        public String getEphemeralKey() {
+            return ephemeralKey;
+        }
+
+        public String getPreKey() {
+            return preKey;
+        }
+
+        public long getTimestamp() {
+            return timestamp;
         }
     }
 }

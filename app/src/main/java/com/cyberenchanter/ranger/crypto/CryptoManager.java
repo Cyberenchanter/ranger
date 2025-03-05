@@ -259,7 +259,11 @@ public class CryptoManager {
             byte[] sessionKey = KeyHelper.deriveKey(masterSecret, "Session Key".getBytes());
 
             // Generate sessionId using username (for consistency in lookups)
-            String sessionId = username + "_" + System.currentTimeMillis();
+            String sessionId = databaseHelper.getSessionByRecipientId(username);
+            if(sessionId != null){
+                databaseHelper.invalidateSession(sessionId);
+            }
+            sessionId = username + "_" + System.currentTimeMillis();
 
             // Store session data
             String ephemeralPublicKey = Base64.encodeToString(
@@ -328,7 +332,11 @@ public class CryptoManager {
             byte[] sessionKey = KeyHelper.deriveKey(masterSecret, "Session Key".getBytes());
 
             // Generate sessionId using username
-            String sessionId = username + "_" + System.currentTimeMillis();
+            String sessionId = databaseHelper.getSessionByRecipientId(username);
+            if(sessionId != null){
+                databaseHelper.invalidateSession(sessionId);
+            }
+            sessionId = username + "_" + System.currentTimeMillis();
 
             // Store session data with both username and device ID
             databaseHelper.storeSessionWithUsername(sessionId, username, deviceId,

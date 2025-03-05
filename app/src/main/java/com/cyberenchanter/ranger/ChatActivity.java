@@ -177,9 +177,62 @@ public class ChatActivity extends AppCompatActivity implements ProtocolClient.Me
 
         // Store message locally
         long messageId = dbHelper.storeMessage(sessionId, deviceId, text, false);
+        DatabaseHelper.Session session = dbHelper.getSessionDetail(sessionId);
+        // Check if this is the first message in a new session
+        boolean isNewSession = session.getIsNewSession();
 
-        // Send message to server
-        protocolClient.sendMessage(deviceId, recipientId, encryptedMessage,
+        if (isNewSession) {
+            // This might be the first message, include X3DH data
+            CryptoManager cryptoManager = CryptoManager.getInstance();
+            String identityKey = cryptoManager.getIdentityKeyPublic();
+
+            // Get ephemeral key from session (this should be stored in the DB when session is created)
+            if (session.getEphemeralKey() != null && session.getPreKey() != null) {
+                // Use X3DH handshake for the first message
+                protocolClient.initiateX3DHHandshake(
+                        deviceId,
+                        session.getDeviceId(), // The recipient's device ID
+                        identityKey,
+                        session.getEphemeralKey(),
+                        session.getPreKey(), // The recipient's prekey used for this session
+                        encryptedMessage,
+                        new ProtocolClient.SendMessageCallback() {
+                            @Override
+                            public void onSuccess() {
+                                // Mark message as sent
+                                dbHelper.markMessageSent(messageId);
+                                mainHandler.post(() -> {
+                                    loadMessages();
+                                    statusTextView.setText("Message sent with X3DH handshake");
+                                    // Clear after a delay
+                                    mainHandler.postDelayed(() -> statusTextView.setText(""), 3000);
+                                });
+                            }
+
+                            @Override
+                            public void onFailure(String errorMessage) {
+                                mainHandler.post(() -> {
+                                    statusTextView.setText("Send failed: " + errorMessage);
+                                    Toast.makeText(ChatActivity.this, "Failed to send message", Toast.LENGTH_SHORT).show();
+                                });
+                            }
+                        });
+            } else {
+                Log.e(TAG,"Session lacks required key information!");
+            }
+        } else {
+            // Regular message for established session
+            sendRegularMessage(messageId, encryptedMessage);
+        }
+
+        // Reload messages to show the new one
+        loadMessages();
+    }
+    private void sendRegularMessage(long messageId, String encryptedMessage) {
+        DatabaseHelper.Session session = dbHelper.getSessionDetail(sessionId);
+        String recipientDeviceId = session != null ? session.getDeviceId() : recipientId;
+
+        protocolClient.sendMessage(deviceId, recipientDeviceId, encryptedMessage,
                 new ProtocolClient.SendMessageCallback() {
                     @Override
                     public void onSuccess() {
@@ -201,9 +254,6 @@ public class ChatActivity extends AppCompatActivity implements ProtocolClient.Me
                         });
                     }
                 });
-
-        // Reload messages to show the new one
-        loadMessages();
     }
 
     private void startMessageCheck() {
@@ -248,17 +298,88 @@ public class ChatActivity extends AppCompatActivity implements ProtocolClient.Me
             for (int i = 0; i < messages.length(); i++) {
                 JSONObject message = messages.getJSONObject(i);
                 String senderId = message.getString("sender_id");
-                String encryptedMessage = message.getString("encrypted_message");
+                String senderUserId = message.optString("sender_user_id", senderId);
 
-                if (senderId.equals(recipientId)) {
-                    // This message is for the current chat
-                    String decryptedMessage = CryptoManager.getInstance()
-                            .decryptMessage(sessionId, encryptedMessage);
+                if (senderUserId.equals(recipientId)) {
+                    JSONObject data = message.getJSONObject("data");
 
-                    if (decryptedMessage != null) {
-                        // Store message
-                        dbHelper.storeMessage(sessionId, senderId, decryptedMessage, false);
-                        newMessagesForCurrentChat = true;
+                    // Check if this is a session reset request
+                    if (data.optBoolean("resetsession", false)) {
+                        Log.d(TAG, "Received session reset request from: " + senderUserId);
+
+                        // Drop the current session with this user as requested
+                        if (sessionId != null) {
+                            // Delete or invalidate the session in your database
+                            dbHelper.invalidateSession(sessionId);
+                            Log.d(TAG, "Dropped session as requested by peer: " + sessionId);
+
+                            // Display a message to the user
+                            mainHandler.post(() -> {
+                                Toast.makeText(ChatActivity.this,
+                                        "Session reset requested. Your next message will establish a new secure session.",
+                                        Toast.LENGTH_LONG).show();
+                            });
+                        }
+                        continue;
+                    }
+
+                    // Handle X3DH initiation or regular message
+                    if (data.has("encryptedMessage")) {
+                        String encryptedMessage = data.getString("encryptedMessage");
+
+                        // Check if this is an X3DH initiation message
+                        if (data.has("identitykey") && data.has("sessionkey") && data.has("targetprekey")) {
+                            // Process X3DH handshake
+                            String identityKey = data.getString("identitykey");
+                            String sessionKey = data.getString("sessionkey");
+                            String targetPrekey = data.getString("targetprekey");
+
+                            // Process the X3DH session
+                            String newSessionId = CryptoManager.getInstance().processSession(
+                                    recipientId, senderId, identityKey, sessionKey, targetPrekey);
+
+                            if (newSessionId != null) {
+                                // Update session ID
+                                sessionId = newSessionId;
+                            }
+                        }
+
+                        // Try to decrypt with current session
+                        String decryptedMessage = CryptoManager.getInstance()
+                                .decryptMessage(sessionId, encryptedMessage);
+
+                        if (decryptedMessage != null) {
+                            // Store message
+                            dbHelper.storeMessage(sessionId, senderId, decryptedMessage, false);
+                            newMessagesForCurrentChat = true;
+                        } else {
+                            // Decryption failed, send reset request to initiate a new session
+                            Log.d(TAG, "Decryption failed, sending session reset request");
+                            protocolClient.requestX3DHRenegotiation(deviceId, senderId,
+                                    new ProtocolClient.SendMessageCallback() {
+                                        @Override
+                                        public void onSuccess() {
+                                            Log.d(TAG, "Successfully sent session reset request");
+
+                                            // Drop our session too
+                                            if (sessionId != null) {
+                                                dbHelper.invalidateSession(sessionId);
+                                            }
+
+                                            mainHandler.post(() -> Toast.makeText(ChatActivity.this,
+                                                    "Message decryption failed. Session reset requested. " +
+                                                            "Please try again with your next message.",
+                                                    Toast.LENGTH_LONG).show());
+                                        }
+
+                                        @Override
+                                        public void onFailure(String errorMessage) {
+                                            Log.e(TAG, "Failed to send session reset request: " + errorMessage);
+                                            mainHandler.post(() -> Toast.makeText(ChatActivity.this,
+                                                    "Failed to reset secure session", Toast.LENGTH_SHORT).show());
+                                        }
+                                    });
+                        }
                     }
                 }
             }

@@ -240,60 +240,72 @@ public class HomeActivity extends AppCompatActivity implements ProtocolClient.Me
             for (int i = 0; i < messages.length(); i++) {
                 JSONObject message = messages.getJSONObject(i);
                 String senderId = message.getString("sender_id");
-                String encryptedMessage = message.getString("encrypted_message");
+                String senderUserId = message.optString("sender_user_id", senderId);
+                JSONObject data = message.getJSONObject("data");
 
-                // Find or create session
-                final String sessionId = CryptoManager.getInstance().getSessionIdForRecipient(senderId);
-                if (sessionId == null) {
-                    // We need to fetch prekeys to establish a session
-                    protocolClient.getPreKeys(senderId, deviceId, new ProtocolClient.PreKeyFetchCallback() {
-                        @Override
-                        public void onSuccess(JSONObject prekeys) {
-                            try {
-                                JSONArray keys = prekeys.getJSONArray("keys");
-                                if (keys.length() > 0) {
-                                    JSONObject key = keys.getJSONObject(0);
-                                    String identityKey = key.getString("identitykey");
-                                    String prekey = key.getString("prekey");
+                // Check if this is a session reset request
+                if (data.optBoolean("resetsession", false)) {
+                    Log.d(TAG, "Received session reset request from: " + senderUserId);
 
-                                    // Create session
-                                    final String newSessionId = CryptoManager.getInstance().initiateSession(
-                                            senderId, identityKey, prekey);
+                    // Drop the current session with this user
+                    String currentSessionId = CryptoManager.getInstance().getSessionIdForRecipient(senderUserId);
+                    if (currentSessionId != null) {
+                        // Delete or invalidate the session in your database
+                        dbHelper.invalidateSession(currentSessionId);
+                        Log.d(TAG, "Dropped session as requested by peer: " + currentSessionId);
+                    }
 
-                                    if (newSessionId != null) {
-                                        // Now decrypt the message
-                                        String decryptedMessage = CryptoManager.getInstance()
-                                                .decryptMessage(newSessionId, encryptedMessage);
+                    // We'll re-establish a session on next message send
+                    continue;
+                }
 
-                                        if (decryptedMessage != null) {
-                                            // Store message
-                                            dbHelper.storeMessage(newSessionId, senderId, decryptedMessage, false);
-                                            // Refresh UI
-                                            mainHandler.post(() -> loadConversations());
-                                        }
+                // Check if this is a regular message or X3DH initiation
+                if (data.has("encryptedMessage")) {
+                    String encryptedMessage = data.getString("encryptedMessage");
+
+                    // Find or create session
+                    String sessionId = CryptoManager.getInstance().getSessionIdForRecipient(senderUserId);
+
+                    if (data.has("identitykey") && data.has("sessionkey") && data.has("targetprekey")) {
+                        // This is an X3DH initiation message
+                        String identityKey = data.getString("identitykey");
+                        String sessionKey = data.getString("sessionkey");
+                        String targetPrekey = data.getString("targetprekey");
+
+                        // Process X3DH session establishment
+                        sessionId = CryptoManager.getInstance().processSession(
+                                senderUserId, senderId, identityKey, sessionKey, targetPrekey);
+                    }
+
+                    if (sessionId != null) {
+                        // We have a session, try to decrypt
+                        String decryptedMessage = CryptoManager.getInstance().decryptMessage(sessionId, encryptedMessage);
+
+                        if (decryptedMessage != null) {
+                            // Store message
+                            dbHelper.storeMessage(sessionId, senderId, decryptedMessage, false);
+                            // Refresh UI
+                            mainHandler.post(() -> loadConversations());
+                        } else {
+                            // Decryption failed, send a reset request to the sender
+                            Log.d(TAG, "Decryption failed, sending reset request to sender");
+                            final String sessionId2 = sessionId;
+                            protocolClient.requestX3DHRenegotiation(deviceId, senderId, new ProtocolClient.SendMessageCallback() {
+                                @Override
+                                public void onSuccess() {
+                                    Log.d(TAG, "Successfully sent session reset request");
+                                    // Drop our own session as well
+                                    if (sessionId2 != null) {
+                                        dbHelper.invalidateSession(sessionId2);
                                     }
                                 }
-                            } catch (JSONException e) {
-                                Log.e(TAG, "Error processing prekeys", e);
-                            }
-                        }
 
-                        @Override
-                        public void onFailure(String errorMessage) {
-                            Log.e(TAG, "Failed to fetch prekeys: " + errorMessage);
+                                @Override
+                                public void onFailure(String errorMessage) {
+                                    Log.e(TAG, "Failed to send session reset request: " + errorMessage);
+                                }
+                            });
                         }
-                    });
-                } else {
-                    // We have a session, decrypt directly
-                    final String finalSessionId = sessionId;
-                    String decryptedMessage = CryptoManager.getInstance()
-                            .decryptMessage(finalSessionId, encryptedMessage);
-
-                    if (decryptedMessage != null) {
-                        // Store message
-                        dbHelper.storeMessage(finalSessionId, senderId, decryptedMessage, false);
-                        // Refresh UI
-                        mainHandler.post(() -> loadConversations());
                     }
                 }
             }
