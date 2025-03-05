@@ -17,14 +17,11 @@ import android.widget.Toast;
 
 import androidx.appcompat.app.AppCompatActivity;
 
+import com.cyberenchanter.ranger.crypto.CryptoManager;
+import com.cyberenchanter.ranger.database.DatabaseHelper;
 import com.cyberenchanter.ranger.protocol.ProtocolClient;
 
 import org.json.JSONObject;
-
-import java.security.KeyPair;
-import java.security.KeyPairGenerator;
-import java.security.NoSuchAlgorithmException;
-import java.util.Base64;
 
 public class AuthActivity extends AppCompatActivity implements ProtocolClient.MessageCallback {
     private static final String TAG = "AuthActivity";
@@ -37,8 +34,9 @@ public class AuthActivity extends AppCompatActivity implements ProtocolClient.Me
     private SharedPreferences preferences;
     private ProtocolClient protocolClient;
     private String deviceId;
-    private KeyPair keyPair;
     private Handler mainHandler;
+
+    private DatabaseHelper dbHelper;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -53,9 +51,8 @@ public class AuthActivity extends AppCompatActivity implements ProtocolClient.Me
 
         // Get device ID
         deviceId = Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID);
-
-        // Generate key pair for encryption
-        generateKeyPair();
+        dbHelper = new DatabaseHelper(this);
+        new CryptoManager(dbHelper, deviceId);
 
         // Initialize UI components
         usernameLoginEditText = findViewById(R.id.username_login);
@@ -209,23 +206,6 @@ public class AuthActivity extends AppCompatActivity implements ProtocolClient.Me
         }
     }
 
-    private void generateKeyPair() {
-        try {
-            KeyPairGenerator keyPairGenerator = KeyPairGenerator.getInstance("RSA");
-            keyPairGenerator.initialize(2048);
-            keyPair = keyPairGenerator.generateKeyPair();
-
-            // Save private key securely (in a real app, use Android Keystore)
-            String privateKeyString = Base64.getEncoder().encodeToString(keyPair.getPrivate().getEncoded());
-            preferences.edit().putString("private_key", privateKeyString).apply();
-
-            Log.d(TAG, "Key pair generated successfully");
-        } catch (NoSuchAlgorithmException e) {
-            Log.e(TAG, "Error generating key pair", e);
-            Toast.makeText(this, "Error generating security keys", Toast.LENGTH_SHORT).show();
-        }
-    }
-
     private void login() {
         String username = usernameLoginEditText.getText().toString().trim();
         String password = passwordLoginEditText.getText().toString().trim();
@@ -238,8 +218,7 @@ public class AuthActivity extends AppCompatActivity implements ProtocolClient.Me
         showProgress(true);
 
         // Get public key
-        String publicKeyString = Base64.getEncoder().encodeToString(keyPair.getPublic().getEncoded());
-
+        String publicKeyString = CryptoManager.getInstance().getIdentityKeyPublic();
         protocolClient.login(username, password, deviceId, publicKeyString, new ProtocolClient.LoginCallback() {
             @Override
             public void onSuccess(String username) {
@@ -287,7 +266,7 @@ public class AuthActivity extends AppCompatActivity implements ProtocolClient.Me
         showProgress(true);
 
         // Get public key
-        String publicKeyString = Base64.getEncoder().encodeToString(keyPair.getPublic().getEncoded());
+        String publicKeyString = CryptoManager.getInstance().getIdentityKeyPublic();
 
         protocolClient.register(username, password, deviceId, publicKeyString, new ProtocolClient.RegisterCallback() {
             @Override

@@ -431,14 +431,14 @@ public class ProtocolClient {
     /**
      * Send a login request to the server.
      */
-    public void login(String username, String password, String deviceId,
+    public void login(String username, String password, String deviceid,
                       String publicKey, LoginCallback callback) {
         // Ensure we're connected first
         ensureConnected(new ServerConnectionCallback() {
             @Override
             public void onSuccess(String fingerprint) {
                 // Now that we're connected, send the login request
-                performLogin(username, password, deviceId, publicKey, callback);
+                performLogin(username, password, deviceid, publicKey, callback);
             }
 
             @Override
@@ -451,7 +451,7 @@ public class ProtocolClient {
     /**
      * Perform the actual login request once connection is established.
      */
-    private void performLogin(String username, String password, String deviceId,
+    private void performLogin(String username, String password, String deviceid,
                               String publicKey, LoginCallback callback) {
         JSONObject request = new JSONObject();
         try {
@@ -462,7 +462,7 @@ public class ProtocolClient {
             JSONObject data = new JSONObject();
             data.put("username", username);
             data.put("password", password);
-            data.put("deviceId", deviceId);
+            data.put("deviceid", deviceid);
             data.put("publicKey", publicKey);
             request.put("data", data);
 
@@ -502,14 +502,14 @@ public class ProtocolClient {
     /**
      * Send a register request to the server.
      */
-    public void register(String username, String password, String deviceId,
+    public void register(String username, String password, String deviceid,
                          String publicKey, RegisterCallback callback) {
         // Ensure we're connected first
         ensureConnected(new ServerConnectionCallback() {
             @Override
             public void onSuccess(String fingerprint) {
                 // Now that we're connected, send the register request
-                performRegister(username, password, deviceId, publicKey, callback);
+                performRegister(username, password, deviceid, publicKey, callback);
             }
 
             @Override
@@ -522,7 +522,7 @@ public class ProtocolClient {
     /**
      * Perform the actual registration once connection is established.
      */
-    private void performRegister(String username, String password, String deviceId,
+    private void performRegister(String username, String password, String deviceid,
                                  String publicKey, RegisterCallback callback) {
         JSONObject request = new JSONObject();
         try {
@@ -533,7 +533,7 @@ public class ProtocolClient {
             JSONObject data = new JSONObject();
             data.put("username", username);
             data.put("password", password);
-            data.put("deviceId", deviceId);
+            data.put("deviceid", deviceid);
             data.put("publicKey", publicKey);
             request.put("data", data);
 
@@ -574,12 +574,13 @@ public class ProtocolClient {
         }
     }
 
-    public void registerPreKeys(List<String> preKeys, String deviceId, PreKeyUploadCallback callback) {
+    public void registerPreKeys(List<String> preKeys, String deviceid, PreKeyUploadCallback callback) {
         try {
             JSONObject request = new JSONObject();
+            request.put("id", UUID.randomUUID().toString());
             request.put("type", "request");
             request.put("operation", "register_prekeys");
-            request.put("deviceid", deviceId);
+            request.put("deviceid", deviceid);
             JSONObject data = new JSONObject();
             JSONArray preKeysArray = new JSONArray();
 
@@ -632,12 +633,13 @@ public class ProtocolClient {
     }
 
     // Get prekey count
-    public void getPreKeyCount(String deviceId, final PreKeyCountCallback callback) {
+    public void getPreKeyCount(String deviceid, final PreKeyCountCallback callback) {
         try {
             JSONObject request = new JSONObject();
+            request.put("id", UUID.randomUUID().toString());
             request.put("type", "request");
             request.put("operation", "get_prekey_count");
-            request.put("deviceid", deviceId);
+            request.put("deviceid", deviceid);
             String signature = CryptoManager.getInstance().signRequest(request);
             request.put("signature", signature);
             sendRequest(request).thenAccept(response -> {
@@ -672,12 +674,13 @@ public class ProtocolClient {
     }
 
     // Get prekeys for a user
-    public void getPreKeys(String userId, String deviceId, final PreKeyFetchCallback callback) {
+    public void getPreKeys(String userId, String deviceid, final PreKeyFetchCallback callback) {
         try {
             JSONObject request = new JSONObject();
+            request.put("id", UUID.randomUUID().toString());
             request.put("type", "request");
             request.put("operation", "get_prekeys");
-            request.put("deviceid", deviceId);
+            request.put("deviceid", deviceid);
 
             JSONObject data = new JSONObject();
             data.put("userId", userId);
@@ -718,12 +721,13 @@ public class ProtocolClient {
     }
 
     // Send a message
-    public void sendMessage(String recipientId, String encryptedMessage, String deviceId, final SendMessageCallback callback) {
+    public void sendMessage(String recipientId, String encryptedMessage, String deviceid, final SendMessageCallback callback) {
         try {
             JSONObject request = new JSONObject();
+            request.put("id", UUID.randomUUID().toString());
             request.put("type", "request");
             request.put("operation", "send_message");
-            request.put("deviceid", deviceId);
+            request.put("deviceid", deviceid);
 
             JSONObject data = new JSONObject();
             data.put("recipientId", recipientId);
@@ -772,12 +776,13 @@ public class ProtocolClient {
     }
 
     // Get pending messages
-    public void getMessages(String deviceId, final GetMessagesCallback callback) {
+    public void getMessages(String deviceid, final GetMessagesCallback callback) {
         try {
             JSONObject request = new JSONObject();
+            request.put("id", UUID.randomUUID().toString());
             request.put("type", "request");
             request.put("operation", "get_messages");
-            request.put("deviceid", deviceId);
+            request.put("deviceid", deviceid);
 
             // Sign the request
             String signature = CryptoManager.getInstance().signRequest(request);

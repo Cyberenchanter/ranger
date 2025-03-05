@@ -49,7 +49,7 @@ public class DatabaseHelper extends SQLiteOpenHelper {
 
     // SQL statements to create tables
     private static final String CREATE_TABLE_PREKEYS =
-            "CREATE TABLE " + TABLE_PREKEYS + " (" +
+            "CREATE TABLE IF NOT EXISTS " + TABLE_PREKEYS + " (" +
                     COLUMN_ID + " INTEGER PRIMARY KEY AUTOINCREMENT, " +
                     COLUMN_PUBLIC_KEY + " TEXT NOT NULL, " +
                     COLUMN_PRIVATE_KEY + " TEXT NOT NULL, " +
@@ -57,7 +57,7 @@ public class DatabaseHelper extends SQLiteOpenHelper {
                     COLUMN_CREATED_AT + " INTEGER DEFAULT (strftime('%s', 'now')))";
 
     private static final String CREATE_TABLE_SESSIONS =
-            "CREATE TABLE " + TABLE_SESSIONS + " (" +
+            "CREATE TABLE IF NOT EXISTS " + TABLE_SESSIONS + " (" +
                     COLUMN_ID + " INTEGER PRIMARY KEY AUTOINCREMENT, " +
                     COLUMN_SESSION_ID + " TEXT UNIQUE NOT NULL, " +
                     COLUMN_RECIPIENT_ID + " TEXT NOT NULL, " +
@@ -66,7 +66,7 @@ public class DatabaseHelper extends SQLiteOpenHelper {
                     COLUMN_CREATED_AT + " INTEGER DEFAULT (strftime('%s', 'now')))";
 
     private static final String CREATE_TABLE_MESSAGES =
-            "CREATE TABLE " + TABLE_MESSAGES + " (" +
+            "CREATE TABLE IF NOT EXISTS " + TABLE_MESSAGES + " (" +
                     COLUMN_ID + " INTEGER PRIMARY KEY AUTOINCREMENT, " +
                     COLUMN_SESSION_ID + " TEXT NOT NULL, " +
                     COLUMN_SENDER_ID + " TEXT NOT NULL, " +
