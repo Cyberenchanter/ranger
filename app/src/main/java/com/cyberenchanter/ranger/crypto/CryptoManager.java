@@ -4,6 +4,7 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
 import android.util.Log;
+import android.util.Pair;
 
 import com.cyberenchanter.ranger.database.DatabaseHelper;
 import com.cyberenchanter.ranger.protocol.ProtocolClient;
@@ -29,6 +30,7 @@ import java.security.SignatureException;
 import java.security.UnrecoverableKeyException;
 import java.security.cert.CertificateException;
 import java.security.spec.ECGenParameterSpec;
+import java.security.spec.InvalidKeySpecException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -251,8 +253,8 @@ public class CryptoManager {
      * @param count Number of pre-keys to generate
      * @return List of base64-encoded pre-keys and their types
      */
-    public List<Pair<String, Interger>> generatePreKeys(int count) {
-        List<Pair<String, Interger>> preKeys = new ArrayList<>();
+    public List<Pair<String, Integer>> generatePreKeys(int count) {
+        List<Pair<String, Integer>> preKeys = new ArrayList<>();
         if (databaseHelper.getSPreKey() == null) {
             KeyPair preKeyPair = generateEphemeralKeyPair();
             if (preKeyPair != null) {
@@ -338,7 +340,8 @@ public class CryptoManager {
 
             // Verify the signature
             return sig.verify(signature);
-        } catch (NoSuchAlgorithmException | InvalidKeyException | SignatureException e) {
+        } catch (NoSuchAlgorithmException | InvalidKeyException | SignatureException |
+                 InvalidKeySpecException e) {
             Log.e(TAG, "Error verifying signature", e);
             return false;
         }
@@ -350,9 +353,9 @@ public class CryptoManager {
      * @param recipientIdentityKey Recipient's identity key
      * @param recipientPQIdentityKey Recipient's ML_DSA identity key
      * @param recipientSPreKey Recipient's signed ecdsa pre-key
-     * @param recipientSPreKeySig[] Recipient's signed ecdsa pre-key signature
+     * @param recipientSPreKeySig Recipient's signed ecdsa pre-key signature
      * @param recipientPQSPreKey Recipient's ML_KEM signed pre-key
-     * @param recipientPQSPreKeySig[] Recipient's ML_KEM signed pre-key signature
+     * @param recipientPQSPreKeySig Recipient's ML_KEM signed pre-key signature
      * @param recipientOPreKey Recipient's one time ecdsa pre-key
      * @param recipientPQOPreKey Recipient's ML_KEM one time pre-key
      * @return Session ID if successful, null otherwise
