@@ -54,11 +54,84 @@ public class CryptoManager {
     private static final String EC_CURVE = "secp256r1";
     private static final int GCM_IV_LENGTH = 12;
     private static final int GCM_TAG_LENGTH = 128;
+    // ML-KEM security levels
+    public static final int ML_KEM_512 = 0;
+    public static final int ML_KEM_768 = 1;
+    public static final int ML_KEM_1024 = 2;
+
+    // ML-DSA security levels
+    public static final int ML_DSA_44 = 0;
+    public static final int ML_DSA_65 = 1;
+    public static final int ML_DSA_87 = 2;
+
     // Singleton instance
     private static volatile CryptoManager instance;
     private KeyStore keyStore;
     private DatabaseHelper databaseHelper;
     private String deviceId;
+    static {
+        // Load the native library
+        System.loadLibrary("ranger");
+    }
+    // Native methods for ML-KEM
+
+    /**
+     * Initialize the native PQC library
+     * @return true if initialization was successful
+     */
+    private native boolean initPqcNative();
+
+    /**
+     * Generate an ML-KEM keypair
+     * @param securityLevel Security level (ML_KEM_512, ML_KEM_768, or ML_KEM_1024)
+     * @return Array containing [base64PublicKey, base64PrivateKey] or null on error
+     */
+    public native String[] generateMlKemKeypair(int securityLevel);
+
+    /**
+     * Encapsulate a shared secret using ML-KEM
+     * @param publicKey Base64-encoded ML-KEM public key
+     * @param securityLevel Security level (ML_KEM_512, ML_KEM_768, or ML_KEM_1024)
+     * @return Array containing [base64Ciphertext, base64SharedSecret] or null on error
+     */
+    public native String[] mlKemEncapsulate(String publicKey, int securityLevel);
+
+    /**
+     * Decapsulate a shared secret using ML-KEM
+     * @param ciphertext Base64-encoded ML-KEM ciphertext
+     * @param privateKey Base64-encoded ML-KEM private key
+     * @param securityLevel Security level (ML_KEM_512, ML_KEM_768, or ML_KEM_1024)
+     * @return Base64-encoded shared secret or null on error
+     */
+    public native String mlKemDecapsulate(String ciphertext, String privateKey, int securityLevel);
+
+    // Native methods for ML-DSA
+
+    /**
+     * Generate an ML-DSA keypair
+     * @param securityLevel Security level (ML_DSA_44, ML_DSA_65, or ML_DSA_87)
+     * @return Array containing [base64PublicKey, base64PrivateKey] or null on error
+     */
+    public native String[] generateMlDsaKeypair(int securityLevel);
+
+    /**
+     * Sign a message using ML-DSA
+     * @param message Message to sign
+     * @param privateKey Base64-encoded ML-DSA private key
+     * @param securityLevel Security level (ML_DSA_44, ML_DSA_65, or ML_DSA_87)
+     * @return Base64-encoded signature or null on error
+     */
+    public native String mlDsaSign(String message, String privateKey, int securityLevel);
+
+    /**
+     * Verify a signature using ML-DSA
+     * @param message Original message
+     * @param signature Base64-encoded signature
+     * @param publicKey Base64-encoded ML-DSA public key
+     * @param securityLevel Security level (ML_DSA_44, ML_DSA_65, or ML_DSA_87)
+     * @return true if the signature is valid, false otherwise
+     */
+    public native boolean mlDsaVerify(String message, String signature, String publicKey, int securityLevel);
     /**
      * Get the singleton instance of CryptoManager.
      *
@@ -75,6 +148,11 @@ public class CryptoManager {
         this.deviceId = deviceId;
         initKeyStore();
         instance = this;
+        if (!initPqcNative()) {
+            Log.e(TAG, "Failed to initialize native PQC library");
+        } else {
+            Log.d(TAG, "Native PQC library initialized successfully");
+        }
     }
 
     /**
@@ -88,6 +166,14 @@ public class CryptoManager {
             // Create identity key if it doesn't exist
             if (!keyStore.containsAlias(IDENTITY_KEY_ALIAS)) {
                 generateIdentityKey();
+            }
+            if(databaseHelper.getPQIdentityKey() == null){
+                String[] pqKeyPair = generateMlDsaKeypair(ML_DSA_65);
+                if (pqKeyPair != null) {
+                    databaseHelper.storeKey(pqKeyPair[0], pqKeyPair[1], 5);
+                } else {
+                    Log.e(TAG, "Failed to generate ML-DSA keypair");
+                }
             }
         } catch (KeyStoreException | CertificateException | NoSuchAlgorithmException | IOException e) {
             Log.e(TAG, "Error initializing KeyStore", e);
@@ -163,10 +249,33 @@ public class CryptoManager {
     /**
      * Generate a batch of pre-keys for future sessions
      * @param count Number of pre-keys to generate
-     * @return List of base64-encoded pre-keys
+     * @return List of base64-encoded pre-keys and their types
      */
-    public List<String> generatePreKeys(int count) {
-        List<String> preKeys = new ArrayList<>();
+    public List<Pair<String, Interger>> generatePreKeys(int count) {
+        List<Pair<String, Interger>> preKeys = new ArrayList<>();
+        if (databaseHelper.getSPreKey() == null) {
+            KeyPair preKeyPair = generateEphemeralKeyPair();
+            if (preKeyPair != null) {
+                String encodedPublicKey = Base64.encodeToString(
+                        preKeyPair.getPublic().getEncoded(), Base64.NO_WRAP);
+                String encodedPrivateKey = Base64.encodeToString(
+                        preKeyPair.getPrivate().getEncoded(), Base64.NO_WRAP);
+
+                // Store private key in database
+                databaseHelper.storeKey(encodedPublicKey, encodedPrivateKey, 1);
+                preKeys.add(new Pair<>(encodedPublicKey, 1));
+
+            }
+        }
+        if (databaseHelper.getPQSPreKey()== null) {
+            String[] keyPair = generateMlKemKeypair(ML_KEM_768);
+            if (keyPair != null) {
+                databaseHelper.storeKey(keyPair[0], keyPair[1], 3);
+                preKeys.add(new Pair<>(keyPair[0], 3));
+            } else {
+                Log.e(TAG, "Failed to generate ML-KEM keypair");
+            }
+        }
 
         for (int i = 0; i < count; i++) {
             KeyPair preKeyPair = generateEphemeralKeyPair();
@@ -177,10 +286,15 @@ public class CryptoManager {
                         preKeyPair.getPrivate().getEncoded(), Base64.NO_WRAP);
 
                 // Store private key in database
-                databaseHelper.storePreKey(encodedPublicKey, encodedPrivateKey);
-
-                // Add public key to list for server upload
-                preKeys.add(encodedPublicKey);
+                databaseHelper.storeKey(encodedPublicKey, encodedPrivateKey, 2);
+                preKeys.add(new Pair<>(encodedPublicKey, 2));
+            }
+            String[] pqKeyPair = generateMlKemKeypair(ML_KEM_768);
+            if (pqKeyPair != null) {
+                databaseHelper.storeKey(pqKeyPair[0], pqKeyPair[1], 4);
+                preKeys.add(new Pair<>(pqKeyPair[0], 4));
+            } else {
+                Log.e(TAG, "Failed to generate ML-KEM keypair");
             }
         }
 
@@ -215,19 +329,66 @@ public class CryptoManager {
         }
     }
 
+    public boolean verifySignature(byte[] data, byte[] signature, byte[] publicKey) {
+        try {
+            // Create a new Signature object
+            Signature sig = Signature.getInstance("SHA256withECDSA");
+            sig.initVerify(KeyHelper.decodePublicKey(publicKey));
+            sig.update(data);
+
+            // Verify the signature
+            return sig.verify(signature);
+        } catch (NoSuchAlgorithmException | InvalidKeyException | SignatureException e) {
+            Log.e(TAG, "Error verifying signature", e);
+            return false;
+        }
+    }
     /**
      * Initiate a new secure session with a recipient using both username and device ID
      * @param username Recipient's username (used for UI and lookups)
      * @param deviceId Recipient's device ID (used for protocol)
      * @param recipientIdentityKey Recipient's identity key
-     * @param recipientPreKey Recipient's pre-key
+     * @param recipientPQIdentityKey Recipient's ML_DSA identity key
+     * @param recipientSPreKey Recipient's signed ecdsa pre-key
+     * @param recipientSPreKeySig[] Recipient's signed ecdsa pre-key signature
+     * @param recipientPQSPreKey Recipient's ML_KEM signed pre-key
+     * @param recipientPQSPreKeySig[] Recipient's ML_KEM signed pre-key signature
+     * @param recipientOPreKey Recipient's one time ecdsa pre-key
+     * @param recipientPQOPreKey Recipient's ML_KEM one time pre-key
      * @return Session ID if successful, null otherwise
      */
-    public String initiateSession(String username, String deviceId, String recipientIdentityKey, String recipientPreKey) {
+    public String initiateSession(String username, String deviceId, String recipientIdentityKey, 
+                                String recipientPQIdentityKey, String recipientSPreKey,
+                                String[] recipientSPreKeySig, String recipientPQSPreKey,
+                                String[] recipientPQSPreKeySig, String recipientOPreKey,
+                                String recipientPQOPreKey) {
         try {
             // Decode recipient keys
             byte[] recipientIdentityKeyBytes = Base64.decode(recipientIdentityKey, Base64.NO_WRAP);
-            byte[] recipientPreKeyBytes = Base64.decode(recipientPreKey, Base64.NO_WRAP);
+            byte[] recipientSPreKeyBytes = Base64.decode(recipientSPreKey, Base64.NO_WRAP);
+            byte[] recipientSPreKeySig0Bytes = Base64.decode(recipientSPreKeySig[0], Base64.NO_WRAP);
+            byte[] recipientPQSPreKeyBytes = Base64.decode(recipientPQSPreKey, Base64.NO_WRAP);
+            byte[] recipientPQSPreKeySig0Bytes = Base64.decode(recipientPQSPreKeySig[0], Base64.NO_WRAP);
+            byte[] recipientOPreKeyBytes = Base64.decode(recipientOPreKey, Base64.NO_WRAP);
+            byte[] recipientPQOPreKeyBytes = Base64.decode(recipientPQOPreKey, Base64.NO_WRAP);
+
+            if(recipientIdentityKeyBytes == null || recipientSPreKeyBytes == null ||
+                    recipientSPreKeySig0Bytes == null || recipientPQSPreKeyBytes == null ||
+                    recipientPQSPreKeySig0Bytes == null ) {
+                Log.e(TAG, "Failed to decode keys");
+                return null;
+            }
+            if(!verifySignature(recipientSPreKeyBytes, recipientSPreKeySig0Bytes,
+                    recipientIdentityKeyBytes) || !verifySignature(recipientPQSPreKeyBytes,
+                    recipientPQSPreKeySig0Bytes, recipientIdentityKeyBytes)) {
+                Log.e(TAG, "Failed to verify ECDSA signature for signed pre-key");
+                return null;
+            }
+            if (!mlDsaVerify(recipientSPreKey, recipientSPreKeySig[1], recipientPQIdentityKey, ML_DSA_65)||
+                    !mlDsaVerify(recipientPQSPreKey, recipientPQSPreKeySig[1], recipientPQIdentityKey, ML_DSA_65)) {
+                Log.e(TAG, "Failed to verify ML-DSA signature for signed pre-key");
+                return null;
+            }
 
             // Generate ephemeral key for X3DH
             KeyPair ephemeralKey = generateEphemeralKeyPair();
@@ -237,12 +398,13 @@ public class CryptoManager {
 
             // Get sender identity key
             PrivateKey senderIdentityPrivate = getIdentityKeyPrivate();
+            String[] senderPQIdentityKeyPair = databaseHelper.getPQIdentityKey();
 
             // Perform X3DH key agreement
 
             // 1. DH1 = DH(IKa, SPKb)
             byte[] dh1 = performKeyAgreement(senderIdentityPrivate,
-                    KeyHelper.decodePublicKey(recipientPreKeyBytes));
+                    KeyHelper.decodePublicKey(recipientSPreKeyBytes));
 
             // 2. DH2 = DH(EKa, IKb)
             byte[] dh2 = performKeyAgreement(ephemeralKey.getPrivate(),
@@ -250,11 +412,39 @@ public class CryptoManager {
 
             // 3. DH3 = DH(EKa, SPKb)
             byte[] dh3 = performKeyAgreement(ephemeralKey.getPrivate(),
-                    KeyHelper.decodePublicKey(recipientPreKeyBytes));
+                    KeyHelper.decodePublicKey(recipientSPreKeyBytes));
 
+            String[] pq1 = mlKemEncapsulate(recipientPQSPreKey, ML_KEM_768);
+            if (pq1 == null) {
+                Log.e(TAG, "Failed to encapsulate ML-KEM");
+                return null;
+            }
+            String c1 = pq1[0];
+            String c2 = null;
+            String c1sig = mlDsaSign(c1, senderPQIdentityKeyPair[1], ML_DSA_65);
+            byte[] pqs1 = Base64.decode(pq1[1], Base64.NO_WRAP);
             // Compute master secret by concatenating DH outputs
-            byte[] masterSecret = KeyHelper.concat(dh1, dh2, dh3);
+            byte[] masterSecret = KeyHelper.concat(dh1, dh2, dh3, pqs1);
 
+            if (recipientOPreKey != null){
+                // 4. DH4 = DH(EKa, OPKb)
+                byte[] dh4 = performKeyAgreement(ephemeralKey.getPrivate(),
+                        KeyHelper.decodePublicKey(recipientOPreKeyBytes));
+
+                // Compute master secret by concatenating DH outputs
+                masterSecret = KeyHelper.concat(masterSecret, dh4);
+            }
+
+            if (recipientPQOPreKey != null){
+                String[] pq2 = mlKemEncapsulate(recipientPQOPreKey, ML_KEM_768);
+                if (pq2 == null) {
+                    Log.e(TAG, "Failed to encapsulate ML-KEM");
+                    return null;
+                }
+                c2 = pq2[0];
+                byte[] pqs2 = Base64.decode(pq2[1], Base64.NO_WRAP);
+                masterSecret = KeyHelper.concat(masterSecret, pqs2);
+            }
             // Derive symmetric key
             byte[] sessionKey = KeyHelper.deriveKey(masterSecret, "Session Key".getBytes());
 
@@ -273,7 +463,7 @@ public class CryptoManager {
             // This is a new session initiated by us (the initiator)
             databaseHelper.storeSession(sessionId, username, deviceId,
                     Base64.encodeToString(sessionKey, Base64.NO_WRAP),
-                    ephemeralPublicKey, recipientPreKey, true);
+                    ephemeralPublicKey, recipientSPreKey, recipientPQSPreKey, recipientOPreKey, recipientPQOPreKey, c1, c1sig, c2, true);
 
             Log.d(TAG, "Initiated new session with " + username + " (" + deviceId + ")");
             return sessionId;
@@ -287,36 +477,84 @@ public class CryptoManager {
      * Process an incoming initial message to establish a session
      * @param username Sender's username (for UI and lookups)
      * @param deviceId Sender's device ID (for protocol)
-     * @param senderIdentityKey Sender's identity key
+     * @param senderIdentityKey Sender's ECDSA identity key
+     * @param senderPQIdentityKey Sender's ML-DSA identity key
      * @param senderEphemeralKey Sender's ephemeral key
-     * @param preKeyId The pre-key ID used
+     * @param c1 The c1 ciphertext from ML-KEM encapsulation for signed pre-key
+     * @param c1sig The signature on c1 using the sender's ML-DSA identity key
+     * @param c2 The c2 ciphertext from ML-KEM encapsulation for one-time pre-key (can be null)
+     * @param sprekeyId The classical signed pre-key ID used
+     * @param pqsprekeyId The post-quantum signed pre-key ID used
+     * @param oprekeyId The classical one-time pre-key ID used (can be null)
+     * @param pqoprekeyId The post-quantum one-time pre-key ID used (can be null)
      * @return Session ID if successful, null otherwise
      */
     public String processSession(String username, String deviceId, String senderIdentityKey,
-                                 String senderEphemeralKey, String preKeyId) {
+                                String senderPQIdentityKey, String senderEphemeralKey,
+                                String c1, String c1sig, String c2,
+                                String sprekeyId, String pqsprekeyId, 
+                                String oprekeyId, String pqoprekeyId) {
         try {
-            // Lookup our pre-key private key
-            String preKeyPrivate = databaseHelper.getPreKeyPrivate(preKeyId);
-            if (preKeyPrivate == null) {
-                Log.e(TAG, "Pre-key not found: " + preKeyId);
+            // Lookup our classical signed pre-key private key
+            String spreKeyPrivate = databaseHelper.getPreKeyPrivate(sprekeyId);
+            if (spreKeyPrivate == null) {
+                Log.e(TAG, "Classical signed pre-key not found: " + sprekeyId);
                 return null;
             }
 
-            // Decode keys
+            // Lookup our post-quantum signed pre-key private key
+            String pqspreKeyPrivate = databaseHelper.getPreKeyPrivate(pqsprekeyId);
+            if (pqspreKeyPrivate == null) {
+                Log.e(TAG, "Post-quantum signed pre-key not found: " + pqsprekeyId);
+                return null;
+            }
+
+            // Lookup classical one-time pre-key private key if used
+            String opreKeyPrivate = null;
+            if (oprekeyId != null) {
+                opreKeyPrivate = databaseHelper.getPreKeyPrivate(oprekeyId);
+                if (opreKeyPrivate == null) {
+                    Log.e(TAG, "Classical one-time pre-key not found: " + oprekeyId);
+                    // Continue anyway, as the session can still be established without the one-time key
+                }
+            }
+
+            // Lookup post-quantum one-time pre-key private key if used
+            String pqopreKeyPrivate = null;
+            if (pqoprekeyId != null) {
+                pqopreKeyPrivate = databaseHelper.getPreKeyPrivate(pqoprekeyId);
+                if (pqopreKeyPrivate == null) {
+                    Log.e(TAG, "Post-quantum one-time pre-key not found: " + pqoprekeyId);
+                    // Continue anyway, as the session can still be established without the one-time key
+                }
+            }
+
+            // Verify the signature on c1
+            if (!mlDsaVerify(c1, c1sig, senderPQIdentityKey, ML_DSA_65)) {
+                Log.e(TAG, "Failed to verify ML-DSA signature for c1");
+                return null;
+            }
+
+            // Decode keys for classical cryptography
             byte[] senderIdentityKeyBytes = Base64.decode(senderIdentityKey, Base64.NO_WRAP);
             byte[] senderEphemeralKeyBytes = Base64.decode(senderEphemeralKey, Base64.NO_WRAP);
 
             // Get recipient (our) identity key
             PrivateKey recipientIdentityPrivate = getIdentityKeyPrivate();
+            String[] recipientPQIdentityKeyPair = databaseHelper.getPQIdentityKey();
+            if (recipientPQIdentityKeyPair == null) {
+                Log.e(TAG, "PQ Identity key not found");
+                return null;
+            }
 
-            // Decode our pre-key
-            PrivateKey preKeyPrivateKey = KeyHelper.decodePrivateKey(
-                    Base64.decode(preKeyPrivate, Base64.NO_WRAP));
+            // Decode our pre-key for classical cryptography
+            PrivateKey spreKeyPrivateKey = KeyHelper.decodePrivateKey(
+                    Base64.decode(spreKeyPrivate, Base64.NO_WRAP));
 
-            // Perform X3DH key agreement
+            // Perform classical X3DH key agreement
 
             // 1. DH1 = DH(SPKb, IKa)
-            byte[] dh1 = performKeyAgreement(preKeyPrivateKey,
+            byte[] dh1 = performKeyAgreement(spreKeyPrivateKey,
                     KeyHelper.decodePublicKey(senderIdentityKeyBytes));
 
             // 2. DH2 = DH(IKb, EKa)
@@ -324,30 +562,73 @@ public class CryptoManager {
                     KeyHelper.decodePublicKey(senderEphemeralKeyBytes));
 
             // 3. DH3 = DH(SPKb, EKa)
-            byte[] dh3 = performKeyAgreement(preKeyPrivateKey,
+            byte[] dh3 = performKeyAgreement(spreKeyPrivateKey,
                     KeyHelper.decodePublicKey(senderEphemeralKeyBytes));
 
-            // Compute master secret by concatenating DH outputs
-            byte[] masterSecret = KeyHelper.concat(dh1, dh2, dh3);
+            // Perform post-quantum key exchange
+            // Decapsulate the shared secret from c1 using our PQ signed pre-key private key
+            String pqs1 = mlKemDecapsulate(c1, pqspreKeyPrivate, ML_KEM_768);
+            if (pqs1 == null) {
+                Log.e(TAG, "Failed to decapsulate ML-KEM for signed pre-key");
+                return null;
+            }
+            byte[] pqs1Bytes = Base64.decode(pqs1, Base64.NO_WRAP);
+
+            // Combine secrets from classical and post-quantum
+            byte[] masterSecret = KeyHelper.concat(dh1, dh2, dh3, pqs1Bytes);
+
+            // If classical one-time pre-key was used, include it
+            if (oprekeyId != null && opreKeyPrivate != null) {
+                // Decode the private key
+                PrivateKey opreKeyPrivateKey = KeyHelper.decodePrivateKey(
+                        Base64.decode(opreKeyPrivate, Base64.NO_WRAP));
+                
+                // 4. DH4 = DH(OPKb, EKa)
+                byte[] dh4 = performKeyAgreement(opreKeyPrivateKey,
+                        KeyHelper.decodePublicKey(senderEphemeralKeyBytes));
+                
+                // Add to master secret
+                masterSecret = KeyHelper.concat(masterSecret, dh4);
+            }
+
+            // If c2 is provided, process the post-quantum one-time pre-key
+            if (c2 != null && pqopreKeyPrivate != null) {
+                String pqs2 = mlKemDecapsulate(c2, pqopreKeyPrivate, ML_KEM_768);
+                if (pqs2 == null) {
+                    Log.e(TAG, "Failed to decapsulate ML-KEM for one-time pre-key");
+                    // Continue anyway, we still have the main key material
+                } else {
+                    byte[] pqs2Bytes = Base64.decode(pqs2, Base64.NO_WRAP);
+                    masterSecret = KeyHelper.concat(masterSecret, pqs2Bytes);
+                }
+            }
 
             // Derive symmetric key using HKDF
             byte[] sessionKey = KeyHelper.deriveKey(masterSecret, "Session Key".getBytes());
 
             // Generate sessionId using username
             String existingSessionId = databaseHelper.getSessionByRecipientId(username);
-            if(existingSessionId != null){
+            if (existingSessionId != null) {
                 databaseHelper.invalidateSession(existingSessionId);
             }
             String sessionId = username + "_" + System.currentTimeMillis();
 
-            // Store session data with all necessary X3DH information
+            // Store session data with all necessary information
             // This is NOT a new session from our perspective (we are the responder)
             databaseHelper.storeSession(sessionId, username, deviceId,
                     Base64.encodeToString(sessionKey, Base64.NO_WRAP),
-                    senderEphemeralKey, preKeyId, false);
+                    senderEphemeralKey, sprekeyId, pqsprekeyId, 
+                    oprekeyId, pqoprekeyId, c1, c1sig, c2, false);
 
-            // Mark pre-key as used
-            databaseHelper.markPreKeyUsed(preKeyId);
+
+            
+            if (oprekeyId != null) {
+                databaseHelper.markPreKeyUsed(oprekeyId);
+            }
+            
+            if (pqoprekeyId != null) {
+                databaseHelper.markPreKeyUsed(pqoprekeyId);
+            }
 
             Log.d(TAG, "Processed session from " + username + " (" + deviceId + ")");
             return sessionId;

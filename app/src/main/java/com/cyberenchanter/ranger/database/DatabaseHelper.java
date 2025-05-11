@@ -18,7 +18,7 @@ public class DatabaseHelper extends SQLiteOpenHelper {
 
     // Database information
     private static final String DATABASE_NAME = "ranger_crypto.db";
-    private static final int DATABASE_VERSION = 1;
+    private static final int DATABASE_VERSION = 2;
 
     // Tables
     private static final String TABLE_PREKEYS = "prekeys";
@@ -32,6 +32,7 @@ public class DatabaseHelper extends SQLiteOpenHelper {
     // Pre-keys table columns
     private static final String COLUMN_PUBLIC_KEY = "public_key";
     private static final String COLUMN_PRIVATE_KEY = "private_key";
+    private static final String COLUMN_TYPE = "type";
     private static final String COLUMN_USED = "used";
 
     // Sessions table columns
@@ -54,6 +55,7 @@ public class DatabaseHelper extends SQLiteOpenHelper {
                     COLUMN_ID + " INTEGER PRIMARY KEY AUTOINCREMENT, " +
                     COLUMN_PUBLIC_KEY + " TEXT NOT NULL, " +
                     COLUMN_PRIVATE_KEY + " TEXT NOT NULL, " +
+                    COLUMN_TYPE + " INTEGER NOT NULL DEFAULT 0, " +
                     COLUMN_USED + " INTEGER DEFAULT 0, " +
                     COLUMN_CREATED_AT + " INTEGER DEFAULT (strftime('%s', 'now')))";
 
@@ -65,7 +67,13 @@ public class DatabaseHelper extends SQLiteOpenHelper {
                     COLUMN_DEVICE_ID + " TEXT NOT NULL, " +
                     COLUMN_SESSION_KEY + " TEXT NOT NULL, " +
                     COLUMN_EPHEMERAL_KEY + " TEXT, " +
-                    "prekey TEXT, " +
+                    "sprekey TEXT, " +
+                    "pqsprekey TEXT, " +
+                    "oprekey TEXT, " +
+                    "pqoprekey TEXT, " +
+                    "c1 TEXT, " +
+                    "c1sig TEXT, " +
+                    "c2 TEXT, " +
                     "is_new_session INTEGER DEFAULT 1, " +
                     COLUMN_CREATED_AT + " INTEGER DEFAULT (strftime('%s', 'now')))";
 
@@ -103,17 +111,86 @@ public class DatabaseHelper extends SQLiteOpenHelper {
     /**
      * Store a pre-key pair
      */
-    public long storePreKey(String publicKey, String privateKey) {
+    public long storeKey(String publicKey, String privateKey, int type) {
         SQLiteDatabase db = getWritableDatabase();
+        if( type == 5){
+            // Check if the pre-key already exists
+            String[] keys = getPQIdentityKey();
+            if (keys != null && keys.length > 0) {
+                // Delete the existing pre-key
+                db.delete(TABLE_PREKEYS, COLUMN_PUBLIC_KEY + " = ?", new String[]{keys[0]});
+            }
+        }
         ContentValues values = new ContentValues();
         values.put(COLUMN_PUBLIC_KEY, publicKey);
         values.put(COLUMN_PRIVATE_KEY, privateKey);
+        values.put(COLUMN_TYPE, type);
 
         long id = db.insert(TABLE_PREKEYS, null, values);
         Log.d(TAG, "Stored pre-key with ID: " + id);
         return id;
     }
 
+    public String[] getPQIdentityKey(){
+        SQLiteDatabase db = getReadableDatabase();
+        String[] keys = null;
+
+        Cursor cursor = db.query(
+                TABLE_PREKEYS,
+                new String[]{COLUMN_PUBLIC_KEY, COLUMN_PRIVATE_KEY},
+                COLUMN_TYPE + " = ?",
+                new String[]{"5"},
+                null, null, null);
+
+        if (cursor != null && cursor.moveToFirst()) {
+            keys = new String[2];
+            keys[0] = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_PUBLIC_KEY));
+            keys[1] = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_PRIVATE_KEY));
+            cursor.close();
+        }
+
+        return keys;
+    }
+    public String[] getSPreKey(){
+        SQLiteDatabase db = getReadableDatabase();
+        String[] keys = null;
+
+        Cursor cursor = db.query(
+                TABLE_PREKEYS,
+                new String[]{COLUMN_PUBLIC_KEY, COLUMN_PRIVATE_KEY},
+                COLUMN_TYPE + " = ?",
+                new String[]{"1"},
+                null, null, null);
+
+        if (cursor != null && cursor.moveToFirst()) {
+            keys = new String[2];
+            keys[0] = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_PUBLIC_KEY));
+            keys[1] = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_PRIVATE_KEY));
+            cursor.close();
+        }
+
+        return keys;
+    }
+        public String[] getPQSPreKey(){
+        SQLiteDatabase db = getReadableDatabase();
+        String[] keys = null;
+
+        Cursor cursor = db.query(
+                TABLE_PREKEYS,
+                new String[]{COLUMN_PUBLIC_KEY, COLUMN_PRIVATE_KEY},
+                COLUMN_TYPE + " = ?",
+                new String[]{"3"},
+                null, null, null);
+
+        if (cursor != null && cursor.moveToFirst()) {
+            keys = new String[2];
+            keys[0] = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_PUBLIC_KEY));
+            keys[1] = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_PRIVATE_KEY));
+            cursor.close();
+        }
+
+        return keys;
+    }
     /**
      * Get a pre-key private key by its public key
      */
@@ -385,9 +462,13 @@ public class DatabaseHelper extends SQLiteOpenHelper {
 
         Cursor cursor = db.query(
                 TABLE_SESSIONS,
-                new String[]{COLUMN_SESSION_ID, COLUMN_RECIPIENT_ID, COLUMN_DEVICE_ID,
-                        COLUMN_SESSION_KEY, COLUMN_EPHEMERAL_KEY, "prekey",
-                        "is_new_session", COLUMN_CREATED_AT},
+                new String[]{
+                    COLUMN_SESSION_ID, COLUMN_RECIPIENT_ID, COLUMN_DEVICE_ID,
+                    COLUMN_SESSION_KEY, COLUMN_EPHEMERAL_KEY, 
+                    "sprekey", "pqsprekey", "oprekey", "pqoprekey",
+                    "c1", "c1sig", "c2",
+                    "is_new_session", COLUMN_CREATED_AT
+                },
                 COLUMN_SESSION_ID + " = ?",
                 new String[]{sessionId},
                 null, null, null);
@@ -399,7 +480,13 @@ public class DatabaseHelper extends SQLiteOpenHelper {
                     cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_DEVICE_ID)),
                     cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_SESSION_KEY)),
                     cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_EPHEMERAL_KEY)),
-                    cursor.getString(cursor.getColumnIndexOrThrow("prekey")),
+                    cursor.getString(cursor.getColumnIndexOrThrow("sprekey")),
+                    cursor.getString(cursor.getColumnIndexOrThrow("pqsprekey")),
+                    cursor.getString(cursor.getColumnIndexOrThrow("oprekey")),
+                    cursor.getString(cursor.getColumnIndexOrThrow("pqoprekey")),
+                    cursor.getString(cursor.getColumnIndexOrThrow("c1")),
+                    cursor.getString(cursor.getColumnIndexOrThrow("c1sig")),
+                    cursor.getString(cursor.getColumnIndexOrThrow("c2")),
                     cursor.getInt(cursor.getColumnIndexOrThrow("is_new_session")) == 1,
                     cursor.getLong(cursor.getColumnIndexOrThrow(COLUMN_CREATED_AT))
             );
@@ -426,8 +513,10 @@ public class DatabaseHelper extends SQLiteOpenHelper {
 
     // Update the storeSessionWithPreKey method to include the isNewSession parameter
     public long storeSession(String sessionId, String username, String deviceId,
-                                       String sessionKey, String ephemeralKey, String preKey,
-                                       boolean isNewSession) {
+                            String sessionKey, String ephemeralKey, 
+                            String sprekey, String pqsprekey, String oprekey, String pqoprekey,
+                            String c1, String c1sig, String c2,
+                            boolean isNewSession) {
         SQLiteDatabase db = getWritableDatabase();
         ContentValues values = new ContentValues();
         values.put(COLUMN_SESSION_ID, sessionId);
@@ -435,7 +524,13 @@ public class DatabaseHelper extends SQLiteOpenHelper {
         values.put(COLUMN_DEVICE_ID, deviceId);
         values.put(COLUMN_SESSION_KEY, sessionKey);
         values.put(COLUMN_EPHEMERAL_KEY, ephemeralKey);
-        values.put("prekey", preKey);
+        values.put("sprekey", sprekey);
+        values.put("pqsprekey", pqsprekey);
+        values.put("oprekey", oprekey);
+        values.put("pqoprekey", pqoprekey);
+        values.put("c1", c1);
+        values.put("c1sig", c1sig);
+        values.put("c2", c2);
         values.put("is_new_session", isNewSession ? 1 : 0);
 
         long id = db.insertWithOnConflict(TABLE_SESSIONS, null, values,
@@ -552,22 +647,38 @@ public class DatabaseHelper extends SQLiteOpenHelper {
         private String sessionKey;
         private String ephemeralKey;
         private String preKey;
+        private String sprekey;
+        private String pqsprekey;
+        private String oprekey;
+        private String pqoprekey;
+        private String c1;
+        private String c1sig;
+        private String c2;
         private boolean isNewSession;
         private long timestamp;
 
         public Session(String sessionId, String recipientId, String deviceId,
-                       String sessionKey, String ephemeralKey, String preKey,
-                       boolean isNewSession, long timestamp) {
+                    String sessionKey, String ephemeralKey, String sprekey,
+                    String pqsprekey, String oprekey, String pqoprekey,
+                    String c1, String c1sig, String c2, 
+                    boolean isNewSession, long timestamp) {
             this.sessionId = sessionId;
             this.recipientId = recipientId;
             this.deviceId = deviceId;
             this.sessionKey = sessionKey;
             this.ephemeralKey = ephemeralKey;
-            this.preKey = preKey;
+            this.sprekey = sprekey;
+            this.pqsprekey = pqsprekey;
+            this.oprekey = oprekey;
+            this.pqoprekey = pqoprekey;
+            this.c1 = c1;
+            this.c1sig = c1sig;
+            this.c2 = c2;
             this.isNewSession = isNewSession;
             this.timestamp = timestamp;
         }
 
+        // Original getters
         public String getSessionId() {
             return sessionId;
         }
@@ -588,8 +699,33 @@ public class DatabaseHelper extends SQLiteOpenHelper {
             return ephemeralKey;
         }
 
-        public String getPreKey() {
-            return preKey;
+        // New getters for additional fields
+        public String getSprekey() {
+            return sprekey;
+        }
+
+        public String getPqsprekey() {
+            return pqsprekey;
+        }
+
+        public String getOprekey() {
+            return oprekey;
+        }
+
+        public String getPqoprekey() {
+            return pqoprekey;
+        }
+
+        public String getC1() {
+            return c1;
+        }
+
+        public String getC1sig() {
+            return c1sig;
+        }
+
+        public String getC2() {
+            return c2;
         }
 
         public boolean isNewSession() {

@@ -36,7 +36,8 @@ set_target_properties(oqsprovider PROPERTIES IMPORTED_LOCATION
 # Create the native library
 add_library(${CMAKE_PROJECT_NAME} SHARED
         # List C/C++ source files with relative paths to this CMakeLists.txt.
-        ranger.cpp)
+        ranger.cpp
+        ranger_crypto_jni.cpp)
 
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${OPENSSL_INCLUDE_DIR})
 
