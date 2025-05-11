@@ -349,6 +349,7 @@ public class ChatActivity extends AppCompatActivity implements ProtocolClient.Me
                             if (newSessionId != null) {
                                 // Update session ID
                                 sessionId = newSessionId;
+                                Log.d(TAG, "CMetric New session established at:" + System.currentTimeMillis());
                             }
                         }
 
@@ -360,10 +361,33 @@ public class ChatActivity extends AppCompatActivity implements ProtocolClient.Me
                             if (dbHelper.getSessionDetail(sessionId).isNewSession()) {
                                 dbHelper.markSessionAsNotNew(sessionId);
                             }
-
                             // Store message
                             dbHelper.storeMessage(sessionId, senderId, decryptedMessage, false);
                             newMessagesForCurrentChat = true;
+                            protocolClient.requestX3DHRenegotiation(deviceId, senderId,
+                                    new ProtocolClient.SendMessageCallback() {
+                                        @Override
+                                        public void onSuccess() {
+                                            Log.d(TAG, "Successfully sent session reset request");
+
+                                            // Drop our session too
+                                            if (sessionId != null) {
+                                                dbHelper.invalidateSession(sessionId);
+                                            }
+
+                                            mainHandler.post(() -> Toast.makeText(ChatActivity.this,
+                                                    "Message decryption failed. Session reset requested. " +
+                                                            "Please try again with your next message.",
+                                                    Toast.LENGTH_LONG).show());
+                                        }
+
+                                        @Override
+                                        public void onFailure(String errorMessage) {
+                                            Log.e(TAG, "Failed to send session reset request: " + errorMessage);
+                                            mainHandler.post(() -> Toast.makeText(ChatActivity.this,
+                                                    "Failed to reset secure session", Toast.LENGTH_SHORT).show());
+                                        }
+                                    });
                         } else {
                             // Decryption failed, send reset request to initiate a new session
                             Log.d(TAG, "Decryption failed, sending session reset request");

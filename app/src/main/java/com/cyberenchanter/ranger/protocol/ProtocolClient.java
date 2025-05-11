@@ -592,8 +592,8 @@ public class ProtocolClient {
 
             data.put("preKeys", preKeysArray);
             request.put("data", data);
-            String signature = CryptoManager.getInstance().signRequest(request);
-            request.put("signature", signature);
+//            String signature = CryptoManager.getInstance().signRequest(request);
+//            request.put("signature", signature);
             sendRequest(request).thenAccept(response -> {
                 try {
                     String type = response.getString("type");
@@ -640,8 +640,8 @@ public class ProtocolClient {
             request.put("type", "request");
             request.put("operation", "get_prekey_count");
             request.put("deviceid", deviceid);
-            String signature = CryptoManager.getInstance().signRequest(request);
-            request.put("signature", signature);
+//            String signature = CryptoManager.getInstance().signRequest(request);
+//            request.put("signature", signature);
             sendRequest(request).thenAccept(response -> {
                 try {
                     String type = response.getString("type");
@@ -688,8 +688,8 @@ public class ProtocolClient {
             request.put("data", data);
 
             // Sign the request
-            String signature = CryptoManager.getInstance().signRequest(request);
-            request.put("signature", signature);
+//            String signature = CryptoManager.getInstance().signRequest(request);
+//            request.put("signature", signature);
             sendRequest(request).thenAccept(response -> {
                 try {
                     String type = response.getString("type");
@@ -730,8 +730,8 @@ public class ProtocolClient {
             request.put("deviceid", deviceid);
 
             // Sign the request
-            String signature = CryptoManager.getInstance().signRequest(request);
-            request.put("signature", signature);
+//            String signature = CryptoManager.getInstance().signRequest(request);
+//            request.put("signature", signature);
             sendRequest(request).thenAccept(response -> {
                 try {
                     String type = response.getString("type");
@@ -803,8 +803,11 @@ public class ProtocolClient {
             request.put("data", data);
 
             // Sign the request
-            String signature = CryptoManager.getInstance().signRequest(request);
-            request.put("signature", signature);
+//            String signature = CryptoManager.getInstance().signRequest(request);
+//            request.put("signature", signature);
+            //calculate the request payload size
+            int payloadSize = request.toString().getBytes(StandardCharsets.UTF_8).length;
+            Log.d(TAG, "CMetric Payload size: " + payloadSize + "Sent at: " + System.currentTimeMillis());
 
             sendRequest(request).thenAccept(response -> {
                 try {
@@ -865,8 +868,8 @@ public class ProtocolClient {
             request.put("data", data);
 
             // Sign the request
-            String signature = CryptoManager.getInstance().signRequest(request);
-            request.put("signature", signature);
+//            String signature = CryptoManager.getInstance().signRequest(request);
+//            request.put("signature", signature);
 
             sendRequest(request).thenAccept(response -> {
                 try {
@@ -919,8 +922,8 @@ public class ProtocolClient {
             request.put("data", data);
 
             // Sign the request
-            String signature = CryptoManager.getInstance().signRequest(request);
-            request.put("signature", signature);
+//            String signature = CryptoManager.getInstance().signRequest(request);
+//            request.put("signature", signature);
 
             sendRequest(request).thenAccept(response -> {
                 try {

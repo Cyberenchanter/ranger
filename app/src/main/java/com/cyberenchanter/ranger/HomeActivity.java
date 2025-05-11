@@ -277,6 +277,8 @@ public class HomeActivity extends AppCompatActivity implements ProtocolClient.Me
                         // Process X3DH session establishment
                         sessionId = cryptoManager.processSession(
                                 senderUserId, senderId, identityKey, sessionKey, targetPrekey);
+
+                        Log.d(TAG, "CMetric New session established at:" + System.currentTimeMillis());
                     }
 
                     if (sessionId != null) {
