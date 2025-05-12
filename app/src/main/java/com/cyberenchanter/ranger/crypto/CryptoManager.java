@@ -364,9 +364,6 @@ public class CryptoManager {
             
             // Generate ML-DSA signature
             signatures[1] = mlDsaSign(preKeyPublic, pqIdentityKeyPair[1], ML_DSA_65);
-            Log.d(TAG, "Signed public key: " + preKeyPublic);
-            Log.d(TAG, "ECDSA public key: " + getIdentityKeyPublic());
-            Log.d(TAG, "ECDSA signature: " + signatures[0]);
             return signatures;
         } catch (NoSuchAlgorithmException | InvalidKeyException | SignatureException e) {
             Log.e(TAG, "Error generating signatures for pre-key", e);
@@ -374,12 +371,12 @@ public class CryptoManager {
         }
     }
 
-    public boolean verifySignature(byte[] data, byte[] signature, byte[] publicKey) {
+    public boolean verifySignature(String data, byte[] signature, byte[] publicKey) {
        try {
            // Create a new Signature object
            Signature sig = Signature.getInstance("SHA256withECDSA");
            sig.initVerify(KeyHelper.decodePublicKey(publicKey));
-           sig.update(data);
+           sig.update(data.getBytes());
 
            // Verify the signature
            return sig.verify(signature);
@@ -416,11 +413,6 @@ public class CryptoManager {
                 Log.e(TAG, "Missing recipient keys");
                 return null;
             }
-            Log.d(TAG, "Recipient Identity Key: " + recipientIdentityKey);
-            Log.d(TAG, "Recipient recipientSPreKey: " + recipientSPreKey);
-            Log.d(TAG, "Recipient recipientPQSPreKey: " + recipientPQSPreKey);
-            Log.d(TAG, "Recipient recipientSPreKeySig: " + recipientSPreKeySig[0]);
-            Log.d(TAG, "Recipient recipientPQSPreKeySig: " + recipientPQSPreKeySig[0]);
             byte[] recipientIdentityKeyBytes = Base64.decode(recipientIdentityKey, Base64.NO_WRAP);
             byte[] recipientSPreKeyBytes = Base64.decode(recipientSPreKey, Base64.NO_WRAP);
             byte[] recipientSPreKeySig0Bytes = Base64.decode(recipientSPreKeySig[0], Base64.NO_WRAP);
@@ -435,8 +427,8 @@ public class CryptoManager {
                 Log.e(TAG, "Failed to decode keys");
                 return null;
             }
-            if(!verifySignature(recipientSPreKeyBytes, recipientSPreKeySig0Bytes,
-                    recipientIdentityKeyBytes) || !verifySignature(recipientPQSPreKeyBytes,
+            if(!verifySignature(recipientSPreKey, recipientSPreKeySig0Bytes,
+                    recipientIdentityKeyBytes) || !verifySignature(recipientPQSPreKey,
                     recipientPQSPreKeySig0Bytes, recipientIdentityKeyBytes)) {
                 Log.e(TAG, "Failed to verify ECDSA signature for signed pre-key");
                 return null;
