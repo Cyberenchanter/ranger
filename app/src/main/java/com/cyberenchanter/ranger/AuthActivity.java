@@ -7,6 +7,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.util.Log;
+import android.util.Pair;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
@@ -22,6 +23,9 @@ import com.cyberenchanter.ranger.database.DatabaseHelper;
 import com.cyberenchanter.ranger.protocol.ProtocolClient;
 
 import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
 
 public class AuthActivity extends AppCompatActivity implements ProtocolClient.MessageCallback {
     private static final String TAG = "AuthActivity";
@@ -217,14 +221,45 @@ public class AuthActivity extends AppCompatActivity implements ProtocolClient.Me
 
         showProgress(true);
 
-        // Get public key
+        // Get public keys
         String publicKeyString = CryptoManager.getInstance().getIdentityKeyPublic();
-        protocolClient.login(username, password, deviceId, publicKeyString, new ProtocolClient.LoginCallback() {
+        String[] pqIdentityKeyPair = dbHelper.getPQIdentityKey();
+        String pqPublicKeyString = pqIdentityKeyPair != null ? pqIdentityKeyPair[0] : null;
+        
+        if (pqPublicKeyString == null) {
+            // Generate PQ identity key if missing
+            pqIdentityKeyPair = CryptoManager.getInstance().generateMlDsaKeypair(CryptoManager.ML_DSA_65);
+            if (pqIdentityKeyPair != null) {
+                dbHelper.storeKey(pqIdentityKeyPair[0], pqIdentityKeyPair[1], 5);
+                pqPublicKeyString = pqIdentityKeyPair[0];
+            } else {
+                showProgress(false);
+                Toast.makeText(this, "Failed to generate post-quantum keys", Toast.LENGTH_SHORT).show();
+                return;
+            }
+        }
+        
+        protocolClient.login(username, password, deviceId, publicKeyString, pqPublicKeyString, new ProtocolClient.LoginCallback() {
             @Override
             public void onSuccess(String username) {
                 mainHandler.post(() -> {
                     showProgress(false);
+                    String sprekey = dbHelper.getSPreKey()[0];
+                    String pqsprekey = dbHelper.getPQSPreKey()[0];
+                    List<Pair<String, Integer>> preKeys = new ArrayList<>();
+                    preKeys.add(new Pair<>(sprekey, 1));
+                    preKeys.add(new Pair<>(pqsprekey, 3));
+                    protocolClient.registerPreKeys(preKeys, deviceId, new ProtocolClient.PreKeyUploadCallback() {
+                        @Override
+                        public void onSuccess(int storedCount) {
 
+                        }
+
+                        @Override
+                        public void onFailure(String errorMessage) {
+                            Log.e(TAG, "Failed to upload spre-keys: " + errorMessage);
+                        }
+                    });
                     // Save username
                     preferences.edit()
                             .putString("username", username)

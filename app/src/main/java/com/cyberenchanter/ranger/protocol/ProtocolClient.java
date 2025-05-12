@@ -2,6 +2,7 @@ package com.cyberenchanter.ranger.protocol;
 
 import android.content.Context;
 import android.util.Log;
+import android.util.Pair;
 
 import com.cyberenchanter.ranger.crypto.CryptoManager;
 
@@ -30,7 +31,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class ProtocolClient {
     private static final String TAG = "ProtocolClient";
     private static final int DEFAULT_TIMEOUT_MS = 30000; // 30 seconds
-    private static final int READ_BUFFER_SIZE = 8192; // 8KB read buffer
+    private static final int READ_BUFFER_SIZE = 32768; // 32KB read buffer
     private static final int HEARTBEAT_INTERVAL_MS = 25000; // 25 seconds
     private static final int MAX_RECONNECT_ATTEMPTS = 5;
     private static final int RECONNECT_BACKOFF_MS = 5000; // Initial backoff, will increase exponentially
@@ -428,17 +429,14 @@ public class ProtocolClient {
         }
     }
 
-    /**
-     * Send a login request to the server.
-     */
-    public void login(String username, String password, String deviceid,
-                      String publicKey, LoginCallback callback) {
+    public void login(String username, String password, String deviceId,
+                    String publicKey, String pqPublicKey, LoginCallback callback) {
         // Ensure we're connected first
         ensureConnected(new ServerConnectionCallback() {
             @Override
             public void onSuccess(String fingerprint) {
                 // Now that we're connected, send the login request
-                performLogin(username, password, deviceid, publicKey, callback);
+                performLogin(username, password, deviceId, publicKey, pqPublicKey, callback);
             }
 
             @Override
@@ -448,11 +446,8 @@ public class ProtocolClient {
         });
     }
 
-    /**
-     * Perform the actual login request once connection is established.
-     */
-    private void performLogin(String username, String password, String deviceid,
-                              String publicKey, LoginCallback callback) {
+    private void performLogin(String username, String password, String deviceId,
+                            String publicKey, String pqPublicKey, LoginCallback callback) {
         JSONObject request = new JSONObject();
         try {
             request.put("type", "request");
@@ -462,8 +457,9 @@ public class ProtocolClient {
             JSONObject data = new JSONObject();
             data.put("username", username);
             data.put("password", password);
-            data.put("deviceid", deviceid);
+            data.put("deviceid", deviceId);
             data.put("publicKey", publicKey);
+            data.put("pqPublicKey", pqPublicKey);
             request.put("data", data);
 
             sendRequest(request).thenAccept(response -> {
@@ -482,7 +478,6 @@ public class ProtocolClient {
                     // Update state to authenticated
                     authenticatedUsername = username;
                     updateConnectionState(ConnectionState.AUTHENTICATED, "Logged in as " + username);
-
                     callback.onSuccess(username);
                 } catch (JSONException e) {
                     Log.e(TAG, "Error parsing login response", e);
@@ -533,8 +528,8 @@ public class ProtocolClient {
             JSONObject data = new JSONObject();
             data.put("username", username);
             data.put("password", password);
-            data.put("deviceid", deviceid);
-            data.put("publicKey", publicKey);
+            //data.put("deviceid", deviceid);
+            //data.put("publicKey", publicKey);
             request.put("data", data);
 
             sendRequest(request).thenAccept(response -> {
@@ -574,26 +569,38 @@ public class ProtocolClient {
         }
     }
 
-    public void registerPreKeys(List<String> preKeys, String deviceid, PreKeyUploadCallback callback) {
+    public void registerPreKeys(List<Pair<String, Integer>> preKeys, String deviceId, PreKeyUploadCallback callback) {
         try {
             JSONObject request = new JSONObject();
             request.put("id", UUID.randomUUID().toString());
             request.put("type", "request");
             request.put("operation", "register_prekeys");
-            request.put("deviceid", deviceid);
+            request.put("deviceid", deviceId);
+            
             JSONObject data = new JSONObject();
             JSONArray preKeysArray = new JSONArray();
 
-            for (String preKey : preKeys) {
+            for (Pair<String, Integer> preKey : preKeys) {
                 JSONObject preKeyObj = new JSONObject();
-                preKeyObj.put("prekey", preKey);
+                preKeyObj.put("prekey", preKey.first);
+                preKeyObj.put("type", preKey.second);
+                
+                // Add signatures if this is a signed prekey (type 1 or 3)
+                if (preKey.second == 1 || preKey.second == 3) {
+                    // Get signatures from CryptoManager
+                    String[] signatures = CryptoManager.getInstance().getSignedPreKeySignatures(preKey.first, preKey.second);
+                    if (signatures != null && signatures.length >= 2) {
+                        preKeyObj.put("signature", signatures[0]);  // ECDSA signature
+                        preKeyObj.put("pqsignature", signatures[1]); // ML-DSA signature
+                    }
+                }
+                
                 preKeysArray.put(preKeyObj);
             }
 
             data.put("preKeys", preKeysArray);
             request.put("data", data);
-//            String signature = CryptoManager.getInstance().signRequest(request);
-//            request.put("signature", signature);
+            
             sendRequest(request).thenAccept(response -> {
                 try {
                     String type = response.getString("type");
@@ -674,22 +681,19 @@ public class ProtocolClient {
     }
 
     // Get prekeys for a user
-    public void getPreKeys(String userId, String deviceid, final PreKeyFetchCallback callback) {
+    public void getPreKeys(String userId, String deviceId, final PreKeyFetchCallback callback) {
         try {
             JSONObject request = new JSONObject();
             request.put("id", UUID.randomUUID().toString());
             request.put("type", "request");
             request.put("operation", "get_prekeys");
-            request.put("deviceid", deviceid);
+            request.put("deviceid", deviceId);
 
             JSONObject data = new JSONObject();
             data.put("userId", userId);
 
             request.put("data", data);
 
-            // Sign the request
-//            String signature = CryptoManager.getInstance().signRequest(request);
-//            request.put("signature", signature);
             sendRequest(request).thenAccept(response -> {
                 try {
                     String type = response.getString("type");
@@ -784,27 +788,58 @@ public class ProtocolClient {
      *
 
      */
-    public void initiateX3DHHandshake(String deviceid, String recipientid, String identitykey, String sessionkey, String recipientprekey, String encryptedMessage, final SendMessageCallback callback) {
+    public void initiateX3DHHandshake(
+            String deviceId, 
+            String recipientDeviceId,
+            String identityKey, 
+            String pqIdentityKey,
+            String ephemeralKey,
+            String c1, 
+            String c1sig,
+            String c2,
+            String sprekeyId,
+            String pqsprekeyId,
+            String oprekeyId,
+            String pqoprekeyId,
+            String encryptedMessage,
+            final SendMessageCallback callback) {
+        
         try {
             JSONObject request = new JSONObject();
             request.put("id", UUID.randomUUID().toString());
             request.put("type", "request");
             request.put("operation", "send_message");
-            request.put("deviceid", deviceid);
-            request.put("targetdeviceid", recipientid);
+            request.put("deviceid", deviceId);
+            request.put("targetdeviceid", recipientDeviceId);
 
             // Simplified: server now takes the entire data portion as a whole
             JSONObject data = new JSONObject();
-            data.put("identitykey", identitykey);
-            data.put("sessionkey", sessionkey);
-            data.put("targetprekey", recipientprekey);
+            data.put("identitykey", identityKey);
+            data.put("pqidentitykey", pqIdentityKey);
+            data.put("sessionkey", ephemeralKey);
+            data.put("c1", c1);
+            data.put("c1sig", c1sig);
+            
+            // Only add optional fields if they exist
+            if (c2 != null) {
+                data.put("c2", c2);
+            }
+            
+            data.put("sprekey", sprekeyId);
+            data.put("pqsprekey", pqsprekeyId);
+            
+            if (oprekeyId != null) {
+                data.put("oprekey", oprekeyId);
+            }
+            
+            if (pqoprekeyId != null) {
+                data.put("pqoprekey", pqoprekeyId);
+            }
+            
             data.put("encryptedMessage", encryptedMessage);
 
             request.put("data", data);
 
-            // Sign the request
-//            String signature = CryptoManager.getInstance().signRequest(request);
-//            request.put("signature", signature);
             //calculate the request payload size
             int payloadSize = request.toString().getBytes(StandardCharsets.UTF_8).length;
             Log.d(TAG, "CMetric Payload size: " + payloadSize + "Sent at: " + System.currentTimeMillis());

@@ -183,11 +183,16 @@ public class ChatActivity extends AppCompatActivity implements ProtocolClient.Me
         if (session.isNewSession()) {
             // Get session details for X3DH handshake
             String ephemeralKey = session.getEphemeralKey();
-            String preKey = session.getPreKey();
+            String sprekey = session.getSprekey();
+            String pqsprekey = session.getPqsprekey();
+            String oprekey = session.getOprekey();
+            String pqoprekey = session.getPqoprekey();
+            String c1 = session.getC1();
+            String c1sig = session.getC1sig();
+            String c2 = session.getC2();
             String identityKey = CryptoManager.getInstance().getIdentityKeyPublic();
-
-            // Get device ID for the recipient
-
+            String[] pqIdentityKeyPair = dbHelper.getPQIdentityKey();
+            String pqIdentityKey = pqIdentityKeyPair[0];
             String recipientDeviceId = session.getDeviceId();
 
             if (ephemeralKey != null && identityKey != null && recipientDeviceId != null) {
@@ -196,8 +201,15 @@ public class ChatActivity extends AppCompatActivity implements ProtocolClient.Me
                         deviceId,
                         recipientDeviceId,
                         identityKey,
+                        pqIdentityKey,
                         ephemeralKey,
-                        preKey,
+                        c1,
+                        c1sig,
+                        c2,
+                        sprekey,
+                        pqsprekey,
+                        oprekey,
+                        pqoprekey,
                         encryptedMessage,
                         new ProtocolClient.SendMessageCallback() {
                             @Override
@@ -336,15 +348,26 @@ public class ChatActivity extends AppCompatActivity implements ProtocolClient.Me
                         String encryptedMessage = data.getString("encryptedMessage");
 
                         // Check if this is an X3DH initiation message
-                        if (data.has("identitykey") && data.has("sessionkey") && data.has("targetprekey")) {
+                        if (data.has("identitykey") && data.has("pqidentitykey") &&
+                            data.has("sessionkey") && data.has("c1") && 
+                            data.has("sprekey") && data.has("pqsprekey")) {
                             // Process X3DH handshake
                             String identityKey = data.getString("identitykey");
+                            String pqIdentityKey = data.getString("pqidentitykey");
                             String sessionKey = data.getString("sessionkey");
-                            String targetPrekey = data.getString("targetprekey");
+                            String c1 = data.getString("c1");
+                            String c1sig = data.getString("c1sig");
+                            String c2 = data.optString("c2", null);
+                            String sprekey = data.getString("sprekey");
+                            String pqsprekey = data.getString("pqsprekey");
+                            String oprekey = data.optString("oprekey", null);
+                            String pqoprekey = data.optString("pqoprekey", null);
 
                             // Process the X3DH session
                             String newSessionId = cryptoManager.processSession(
-                                    recipientId, senderId, identityKey, sessionKey, targetPrekey);
+                                    recipientId, senderId, identityKey, pqIdentityKey, 
+                                    sessionKey, c1, c1sig, c2, sprekey, pqsprekey, 
+                                    oprekey, pqoprekey);
 
                             if (newSessionId != null) {
                                 // Update session ID
@@ -364,30 +387,6 @@ public class ChatActivity extends AppCompatActivity implements ProtocolClient.Me
                             // Store message
                             dbHelper.storeMessage(sessionId, senderId, decryptedMessage, false);
                             newMessagesForCurrentChat = true;
-                            protocolClient.requestX3DHRenegotiation(deviceId, senderId,
-                                    new ProtocolClient.SendMessageCallback() {
-                                        @Override
-                                        public void onSuccess() {
-                                            Log.d(TAG, "Successfully sent session reset request");
-
-                                            // Drop our session too
-                                            if (sessionId != null) {
-                                                dbHelper.invalidateSession(sessionId);
-                                            }
-
-                                            mainHandler.post(() -> Toast.makeText(ChatActivity.this,
-                                                    "Message decryption failed. Session reset requested. " +
-                                                            "Please try again with your next message.",
-                                                    Toast.LENGTH_LONG).show());
-                                        }
-
-                                        @Override
-                                        public void onFailure(String errorMessage) {
-                                            Log.e(TAG, "Failed to send session reset request: " + errorMessage);
-                                            mainHandler.post(() -> Toast.makeText(ChatActivity.this,
-                                                    "Failed to reset secure session", Toast.LENGTH_SHORT).show());
-                                        }
-                                    });
                         } else {
                             // Decryption failed, send reset request to initiate a new session
                             Log.d(TAG, "Decryption failed, sending session reset request");

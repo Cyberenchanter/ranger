@@ -7,6 +7,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.util.Log;
+import android.util.Pair;
 import android.view.LayoutInflater;
 import android.view.Menu;
 import android.view.MenuItem;
@@ -268,15 +269,26 @@ public class HomeActivity extends AppCompatActivity implements ProtocolClient.Me
                     // Find or create session
                     String sessionId = cryptoManager.getSessionIdForRecipient(senderUserId);
 
-                    if ( data.has("identitykey") && data.has("sessionkey") && data.has("targetprekey")) {
-                        // This is an X3DH initiation message
+                    if (data.has("identitykey") && data.has("pqidentitykey") &&
+                            data.has("sessionkey") && data.has("c1") &&
+                            data.has("sprekey") && data.has("pqsprekey")) {
+                        // Process X3DH handshake
                         String identityKey = data.getString("identitykey");
+                        String pqIdentityKey = data.getString("pqidentitykey");
                         String sessionKey = data.getString("sessionkey");
-                        String targetPrekey = data.getString("targetprekey");
+                        String c1 = data.getString("c1");
+                        String c1sig = data.getString("c1sig");
+                        String c2 = data.optString("c2", null);
+                        String sprekey = data.getString("sprekey");
+                        String pqsprekey = data.getString("pqsprekey");
+                        String oprekey = data.optString("oprekey", null);
+                        String pqoprekey = data.optString("pqoprekey", null);
 
-                        // Process X3DH session establishment
+                        // Process the X3DH session
                         sessionId = cryptoManager.processSession(
-                                senderUserId, senderId, identityKey, sessionKey, targetPrekey);
+                                senderUserId, senderId, identityKey, pqIdentityKey,
+                                sessionKey, c1, c1sig, c2, sprekey, pqsprekey,
+                                oprekey, pqoprekey);
 
                         Log.d(TAG, "CMetric New session established at:" + System.currentTimeMillis());
                     }
@@ -327,7 +339,7 @@ public class HomeActivity extends AppCompatActivity implements ProtocolClient.Me
                 if (count < MIN_PREKEY_COUNT) {
                     // Generate more prekeys
                     int newKeysNeeded = MIN_PREKEY_COUNT - count;
-                    List<String> preKeys = CryptoManager.getInstance().generatePreKeys(newKeysNeeded);
+                    List<Pair<String, Integer>> preKeys = CryptoManager.getInstance().generatePreKeys(newKeysNeeded);
 
                     // Upload to server
                     if (!preKeys.isEmpty()) {
@@ -389,11 +401,29 @@ public class HomeActivity extends AppCompatActivity implements ProtocolClient.Me
                             JSONObject key = keys.getJSONObject(0);
                             String recipientDeviceId = key.getString("deviceid");
                             String identityKey = key.getString("identitykey");
-                            String prekey = key.getString("prekey");
+                            String pqIdentityKey = key.getString("pqidentitykey");
+                            String spreKey = key.getString("sprekey");
+                            String pqspreKey = key.getString("pqsprekey");
+                            
+                            // These might be null/optional
+                            String opreKey = key.has("oprekey") ? key.getString("oprekey") : null;
+                            String pqopreKey = key.has("pqoprekey") ? key.getString("pqoprekey") : null;
+                            
+                            // Get signatures
+                            String[] sprekeySignatures = new String[2];
+                            sprekeySignatures[0] = key.getString("sprekey_sig");
+                            sprekeySignatures[1] = key.getString("sprekey_pqsig");
+
+                            String[] pqsprekeySignatures = new String[2];
+                            pqsprekeySignatures[0] = key.getString("pqsprekey_sig");
+                            pqsprekeySignatures[1] = key.getString("pqsprekey_pqsig");
 
                             // Create session - note we pass both username and device ID
                             String sessionId = CryptoManager.getInstance().initiateSession(
-                                    recipientUsername, recipientDeviceId, identityKey, prekey);
+                                    recipientUsername, recipientDeviceId, identityKey, 
+                                    pqIdentityKey, spreKey, sprekeySignatures, 
+                                    pqspreKey, pqsprekeySignatures, 
+                                    opreKey, pqopreKey);
 
                             if (sessionId != null) {
                                 // Session established, open chat with username

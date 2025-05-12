@@ -169,6 +169,7 @@ public class CryptoManager {
             if (!keyStore.containsAlias(IDENTITY_KEY_ALIAS)) {
                 generateIdentityKey();
             }
+            
             if(databaseHelper.getPQIdentityKey() == null){
                 String[] pqKeyPair = generateMlDsaKeypair(ML_DSA_65);
                 if (pqKeyPair != null) {
@@ -177,6 +178,10 @@ public class CryptoManager {
                     Log.e(TAG, "Failed to generate ML-DSA keypair");
                 }
             }
+
+            String[] pqIdentityKeyPair = databaseHelper.getPQIdentityKey();
+            Log.d(TAG, "PQ Identity Key: " + pqIdentityKeyPair[0]);
+            generatePreKeys(1);
         } catch (KeyStoreException | CertificateException | NoSuchAlgorithmException | IOException e) {
             Log.e(TAG, "Error initializing KeyStore", e);
         }
@@ -330,21 +335,59 @@ public class CryptoManager {
             return null;
         }
     }
+    /**
+     * Generate signatures for a signed pre-key
+     * 
+     * @param preKeyPublic The public key to sign
+     * @param keyType The type of key (1 for ECDSA signed pre-key, 3 for PQ signed pre-key)
+     * @return String array with two signatures: [0] = ECDSA signature, [1] = ML-DSA signature
+     */
+    public String[] getSignedPreKeySignatures(String preKeyPublic, int keyType) {
+        try {
+            // Get signing keys
+            PrivateKey identityPrivateKey = getIdentityKeyPrivate();
+            String[] pqIdentityKeyPair = databaseHelper.getPQIdentityKey();
+            
+            if (identityPrivateKey == null || pqIdentityKeyPair == null) {
+                Log.e(TAG, "Missing identity keys for signing");
+                return null;
+            }
+            
+            String[] signatures = new String[2];
+            
+            // Generate ECDSA signature
+            Signature ecdsa = Signature.getInstance("SHA256withECDSA");
+            ecdsa.initSign(identityPrivateKey);
+            ecdsa.update(preKeyPublic.getBytes());
+            byte[] ecdsaSig = ecdsa.sign();
+            signatures[0] = Base64.encodeToString(ecdsaSig, Base64.NO_WRAP);
+            
+            // Generate ML-DSA signature
+            signatures[1] = mlDsaSign(preKeyPublic, pqIdentityKeyPair[1], ML_DSA_65);
+            Log.d(TAG, "Signed public key: " + preKeyPublic);
+            Log.d(TAG, "ECDSA public key: " + getIdentityKeyPublic());
+            Log.d(TAG, "ECDSA signature: " + signatures[0]);
+            return signatures;
+        } catch (NoSuchAlgorithmException | InvalidKeyException | SignatureException e) {
+            Log.e(TAG, "Error generating signatures for pre-key", e);
+            return null;
+        }
+    }
 
     public boolean verifySignature(byte[] data, byte[] signature, byte[] publicKey) {
-        try {
-            // Create a new Signature object
-            Signature sig = Signature.getInstance("SHA256withECDSA");
-            sig.initVerify(KeyHelper.decodePublicKey(publicKey));
-            sig.update(data);
+       try {
+           // Create a new Signature object
+           Signature sig = Signature.getInstance("SHA256withECDSA");
+           sig.initVerify(KeyHelper.decodePublicKey(publicKey));
+           sig.update(data);
 
-            // Verify the signature
-            return sig.verify(signature);
-        } catch (NoSuchAlgorithmException | InvalidKeyException | SignatureException |
-                 InvalidKeySpecException e) {
-            Log.e(TAG, "Error verifying signature", e);
-            return false;
-        }
+           // Verify the signature
+           return sig.verify(signature);
+       } catch (NoSuchAlgorithmException | InvalidKeyException | SignatureException |
+                InvalidKeySpecException e) {
+           Log.e(TAG, "Error verifying signature", e);
+           return false;
+       }
     }
     /**
      * Initiate a new secure session with a recipient using both username and device ID
@@ -367,13 +410,24 @@ public class CryptoManager {
                                 String recipientPQOPreKey) {
         try {
             // Decode recipient keys
+            if(recipientIdentityKey == null || recipientPQIdentityKey == null || recipientSPreKey == null ||
+                    recipientSPreKeySig == null || recipientPQSPreKey == null ||
+                    recipientPQSPreKeySig == null) {
+                Log.e(TAG, "Missing recipient keys");
+                return null;
+            }
+            Log.d(TAG, "Recipient Identity Key: " + recipientIdentityKey);
+            Log.d(TAG, "Recipient recipientSPreKey: " + recipientSPreKey);
+            Log.d(TAG, "Recipient recipientPQSPreKey: " + recipientPQSPreKey);
+            Log.d(TAG, "Recipient recipientSPreKeySig: " + recipientSPreKeySig[0]);
+            Log.d(TAG, "Recipient recipientPQSPreKeySig: " + recipientPQSPreKeySig[0]);
             byte[] recipientIdentityKeyBytes = Base64.decode(recipientIdentityKey, Base64.NO_WRAP);
             byte[] recipientSPreKeyBytes = Base64.decode(recipientSPreKey, Base64.NO_WRAP);
             byte[] recipientSPreKeySig0Bytes = Base64.decode(recipientSPreKeySig[0], Base64.NO_WRAP);
             byte[] recipientPQSPreKeyBytes = Base64.decode(recipientPQSPreKey, Base64.NO_WRAP);
             byte[] recipientPQSPreKeySig0Bytes = Base64.decode(recipientPQSPreKeySig[0], Base64.NO_WRAP);
-            byte[] recipientOPreKeyBytes = Base64.decode(recipientOPreKey, Base64.NO_WRAP);
-            byte[] recipientPQOPreKeyBytes = Base64.decode(recipientPQOPreKey, Base64.NO_WRAP);
+            byte[] recipientOPreKeyBytes = (recipientOPreKey != null) ? Base64.decode(recipientOPreKey, Base64.NO_WRAP) : null;
+            byte[] recipientPQOPreKeyBytes = (recipientPQOPreKey != null) ? Base64.decode(recipientPQOPreKey, Base64.NO_WRAP) : null;
 
             if(recipientIdentityKeyBytes == null || recipientSPreKeyBytes == null ||
                     recipientSPreKeySig0Bytes == null || recipientPQSPreKeyBytes == null ||
