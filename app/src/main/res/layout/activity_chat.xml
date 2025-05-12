@@ -6,16 +6,40 @@
     android:layout_height="match_parent"
     tools:context=".ChatActivity">
 
-    <TextView
-        android:id="@+id/status_text"
+    <LinearLayout
+        android:id="@+id/top_bar_info_container"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
+        android:orientation="vertical"
         android:background="#f0f0f0"
         android:padding="4dp"
-        android:textSize="12sp"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent" />
+        app:layout_constraintTop_toTopOf="parent">
+
+        <TextView
+            android:id="@+id/status_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textSize="12sp"
+            tools:text="Status: Connecting..." />
+
+        <TextView
+            android:id="@+id/username_top_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            tools:text="Username: example_user" />
+
+        <TextView
+            android:id="@+id/securehash_top_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textSize="12sp"
+            tools:text="SecureID: abcd...wxyz" />
+
+    </LinearLayout>
 
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/messages_recycler_view"
@@ -27,7 +51,7 @@
         app:layout_constraintBottom_toTopOf="@+id/message_input_container"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@+id/status_text" />
+        app:layout_constraintTop_toBottomOf="@+id/top_bar_info_container" />
 
     <LinearLayout
         android:id="@+id/message_input_container"

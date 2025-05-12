@@ -44,6 +44,8 @@ public class ChatActivity extends AppCompatActivity implements ProtocolClient.Me
     private EditText messageInput;
     private ImageButton sendButton;
     private TextView statusTextView;
+    private TextView usernameTopTextView; // Added
+    private TextView secureHashTopTextView; // Added
 
     private ProtocolClient protocolClient;
     private DatabaseHelper dbHelper;
@@ -80,6 +82,9 @@ public class ChatActivity extends AppCompatActivity implements ProtocolClient.Me
         messageInput = findViewById(R.id.message_input);
         sendButton = findViewById(R.id.send_button);
         statusTextView = findViewById(R.id.status_text);
+        usernameTopTextView = findViewById(R.id.username_top_text); // Added
+        secureHashTopTextView = findViewById(R.id.securehash_top_text); // Added
+
 
         // Initialize database helper
         dbHelper = new DatabaseHelper(this);
@@ -91,6 +96,10 @@ public class ChatActivity extends AppCompatActivity implements ProtocolClient.Me
             finish();
             return;
         }
+        
+        // Update top bar info
+        updateTopBarInfo();
+
 
         // Set up RecyclerView
         LinearLayoutManager layoutManager = new LinearLayoutManager(this);
@@ -99,7 +108,7 @@ public class ChatActivity extends AppCompatActivity implements ProtocolClient.Me
         adapter = new MessageAdapter();
         messagesRecyclerView.setAdapter(adapter);
 
-        // Set up title
+        // Set up title (you might choose to remove this if username_top_text is sufficient)
         setTitle(recipientId);
         //getSupportActionBar().setDisplayHomeAsUpEnabled(true);
 
@@ -117,10 +126,44 @@ public class ChatActivity extends AppCompatActivity implements ProtocolClient.Me
         startMessageCheck();
     }
 
+
+    private void updateTopBarInfo() {
+        if (sessionId != null) {
+            DatabaseHelper.Session session = dbHelper.getSessionDetail(sessionId);
+            if (session != null) {
+                String username = session.getRecipientId(); // This is likely the recipientId
+                String secureHash = session.getSecureHash();
+                String formattedSecureHash = "N/A";
+
+                if (secureHash != null && secureHash.length() >= 12) {
+                    formattedSecureHash = secureHash.substring(0, 6) + "..." + secureHash.substring(secureHash.length() - 6);
+                } else if (secureHash != null) {
+                    formattedSecureHash = secureHash; // Show full hash if less than 8 chars
+                }
+                
+                usernameTopTextView.setText("User: " + username);
+                secureHashTopTextView.setText("SecureID: " + formattedSecureHash);
+            } else {
+                usernameTopTextView.setText("User: " + recipientId); // Fallback to recipientId
+                secureHashTopTextView.setText("SecureID: N/A");
+                 Log.w(TAG, "Session details not found for session ID: " + sessionId);
+            }
+        } else {
+            // If sessionId itself is null, use recipientId for username and N/A for hash
+            usernameTopTextView.setText("User: " + recipientId);
+            secureHashTopTextView.setText("SecureID: N/A");
+            Log.w(TAG, "SessionId is null. Cannot fetch secure hash.");
+        }
+    }
+
+
     @Override
     protected void onResume() {
         super.onResume();
         protocolClient.setMessageCallback(this);
+        // Re-fetch session ID and update top bar in case it changed or was established
+        sessionId = CryptoManager.getInstance().getSessionIdForRecipient(recipientId);
+        updateTopBarInfo();
         loadMessages();
         startMessageCheck();
     }
@@ -327,17 +370,15 @@ public class ChatActivity extends AppCompatActivity implements ProtocolClient.Me
                     if (data.optBoolean("resetsession", false)) {
                         Log.d(TAG, "Received session reset request from: " + senderUserId);
 
-                        // Drop the current session with this user as requested
                         if (sessionId != null) {
-                            // Delete or invalidate the session in your database
                             dbHelper.invalidateSession(sessionId);
                             Log.d(TAG, "Dropped session as requested by peer: " + sessionId);
-
-                            // Display a message to the user
+                            this.sessionId = null; // Clear current session ID
                             mainHandler.post(() -> {
                                 Toast.makeText(ChatActivity.this,
                                         "Session reset requested. Your next message will establish a new secure session.",
                                         Toast.LENGTH_LONG).show();
+                                updateTopBarInfo(); // Update UI as session is now invalid
                             });
                         }
                         continue;
@@ -346,6 +387,7 @@ public class ChatActivity extends AppCompatActivity implements ProtocolClient.Me
                     // Handle X3DH initiation or regular message
                     if (data.has("encryptedMessage")) {
                         String encryptedMessage = data.getString("encryptedMessage");
+                        String oldSessionId = this.sessionId; // Store old session ID
 
                         // Check if this is an X3DH initiation message
                         if (data.has("identitykey") && data.has("pqidentitykey") &&
@@ -363,64 +405,67 @@ public class ChatActivity extends AppCompatActivity implements ProtocolClient.Me
                             String oprekey = data.optString("oprekey", null);
                             String pqoprekey = data.optString("pqoprekey", null);
 
-                            // Process the X3DH session
                             String newSessionId = cryptoManager.processSession(
                                     recipientId, senderId, identityKey, pqIdentityKey, 
                                     sessionKey, c1, c1sig, c2, sprekey, pqsprekey, 
                                     oprekey, pqoprekey);
 
                             if (newSessionId != null) {
-                                // Update session ID
-                                sessionId = newSessionId;
+                                this.sessionId = newSessionId; // Update session ID
                                 Log.d(TAG, "CMetric New session established at:" + System.currentTimeMillis());
+                                // Update UI with new session info if session ID changed
+                                if (!newSessionId.equals(oldSessionId)) {
+                                     mainHandler.post(this::updateTopBarInfo);
+                                }
                             }
                         }
 
-                        // Try to decrypt with current session
-                        String decryptedMessage = cryptoManager.decryptMessage(sessionId, encryptedMessage);
+                        // Try to decrypt with current (possibly new) session
+                        if (this.sessionId != null) {
+                            String decryptedMessage = cryptoManager.decryptMessage(this.sessionId, encryptedMessage);
 
-                        if (decryptedMessage != null) {
-                            // If this was a new session and we received a message, mark it as not new
-                            if (dbHelper.getSessionDetail(sessionId).isNewSession()) {
-                                dbHelper.markSessionAsNotNew(sessionId);
-                            }
-                            // Store message
-                            dbHelper.storeMessage(sessionId, senderId, decryptedMessage, false);
-                            newMessagesForCurrentChat = true;
-                        } else {
-                            // Decryption failed, send reset request to initiate a new session
-                            Log.d(TAG, "Decryption failed, sending session reset request");
-                            protocolClient.requestX3DHRenegotiation(deviceId, senderId,
-                                    new ProtocolClient.SendMessageCallback() {
-                                        @Override
-                                        public void onSuccess() {
-                                            Log.d(TAG, "Successfully sent session reset request");
-
-                                            // Drop our session too
-                                            if (sessionId != null) {
-                                                dbHelper.invalidateSession(sessionId);
+                            if (decryptedMessage != null) {
+                                if (dbHelper.getSessionDetail(this.sessionId).isNewSession()) {
+                                    dbHelper.markSessionAsNotNew(this.sessionId);
+                                }
+                                dbHelper.storeMessage(this.sessionId, senderId, decryptedMessage, false);
+                                newMessagesForCurrentChat = true;
+                            } else {
+                                Log.d(TAG, "Decryption failed, sending session reset request");
+                                protocolClient.requestX3DHRenegotiation(deviceId, senderId,
+                                        new ProtocolClient.SendMessageCallback() {
+                                            @Override
+                                            public void onSuccess() {
+                                                Log.d(TAG, "Successfully sent session reset request");
+                                                if (ChatActivity.this.sessionId != null) {
+                                                    dbHelper.invalidateSession(ChatActivity.this.sessionId);
+                                                    ChatActivity.this.sessionId = null; // Clear current session ID
+                                                }
+                                                mainHandler.post(() -> {
+                                                    Toast.makeText(ChatActivity.this,
+                                                            "Message decryption failed. Session reset requested. " +
+                                                                    "Please try again with your next message.",
+                                                            Toast.LENGTH_LONG).show();
+                                                    updateTopBarInfo(); // Update UI
+                                                });
                                             }
 
-                                            mainHandler.post(() -> Toast.makeText(ChatActivity.this,
-                                                    "Message decryption failed. Session reset requested. " +
-                                                            "Please try again with your next message.",
-                                                    Toast.LENGTH_LONG).show());
-                                        }
-
-                                        @Override
-                                        public void onFailure(String errorMessage) {
-                                            Log.e(TAG, "Failed to send session reset request: " + errorMessage);
-                                            mainHandler.post(() -> Toast.makeText(ChatActivity.this,
-                                                    "Failed to reset secure session", Toast.LENGTH_SHORT).show());
-                                        }
-                                    });
+                                            @Override
+                                            public void onFailure(String errorMessage) {
+                                                Log.e(TAG, "Failed to send session reset request: " + errorMessage);
+                                                mainHandler.post(() -> Toast.makeText(ChatActivity.this,
+                                                        "Failed to reset secure session", Toast.LENGTH_SHORT).show());
+                                            }
+                                        });
+                            }
+                        } else {
+                             Log.e(TAG, "No valid session ID to decrypt message for recipient: " + recipientId);
                         }
                     }
                 }
             }
 
             if (newMessagesForCurrentChat) {
-                // Refresh UI
                 mainHandler.post(this::loadMessages);
             }
         } catch (JSONException e) {
