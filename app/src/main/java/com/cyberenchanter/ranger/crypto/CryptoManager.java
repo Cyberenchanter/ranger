@@ -20,6 +20,7 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.security.KeyStoreException;
+import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
 import java.security.PrivateKey;
@@ -32,6 +33,7 @@ import java.security.cert.CertificateException;
 import java.security.spec.ECGenParameterSpec;
 import java.security.spec.InvalidKeySpecException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -386,6 +388,44 @@ public class CryptoManager {
            return false;
        }
     }
+    public String calculateSessionSecureHash(String localIdentityKey, String localPQIdentityKey,
+                                        String remoteIdentityKey, String remotePQIdentityKey) {
+        try {
+            // Sort keys to ensure the same hash on both sides
+            String[] keys = {
+                localIdentityKey, 
+                localPQIdentityKey, 
+                remoteIdentityKey, 
+                remotePQIdentityKey
+            };
+            Arrays.sort(keys);
+            
+            // Concatenate the sorted keys
+            StringBuilder combined = new StringBuilder();
+            for (String key : keys) {
+                combined.append(key);
+            }
+            
+            // Calculate SHA-256 hash
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] hashBytes = digest.digest(combined.toString().getBytes());
+            
+            // Convert to hexadecimal string
+            StringBuilder hexString = new StringBuilder();
+            for (byte b : hashBytes) {
+                String hex = Integer.toHexString(0xff & b);
+                if (hex.length() == 1) {
+                    hexString.append('0');
+                }
+                hexString.append(hex);
+            }
+            
+            return hexString.toString();
+        } catch (NoSuchAlgorithmException e) {
+            Log.e(TAG, "Error calculating session secure hash", e);
+            return null;
+        }
+    }
     /**
      * Initiate a new secure session with a recipient using both username and device ID
      * @param username Recipient's username (used for UI and lookups)
@@ -508,11 +548,22 @@ public class CryptoManager {
             String ephemeralPublicKey = Base64.encodeToString(
                     ephemeralKey.getPublic().getEncoded(), Base64.NO_WRAP);
 
+            String localIdentityKey = getIdentityKeyPublic();
+            String[] localPQIdentityKeyPair = databaseHelper.getPQIdentityKey();
+            String localPQIdentityKey = localPQIdentityKeyPair[0];
+            
+            String secureHash = calculateSessionSecureHash(
+                localIdentityKey, 
+                localPQIdentityKey, 
+                recipientIdentityKey, 
+                recipientPQIdentityKey
+            );
+
             // Store session with both username, device ID, and the pre-key
             // This is a new session initiated by us (the initiator)
             databaseHelper.storeSession(sessionId, username, deviceId,
                     Base64.encodeToString(sessionKey, Base64.NO_WRAP),
-                    ephemeralPublicKey, recipientSPreKey, recipientPQSPreKey, recipientOPreKey, recipientPQOPreKey, c1, c1sig, c2, true);
+                    ephemeralPublicKey, recipientSPreKey, recipientPQSPreKey, recipientOPreKey, recipientPQOPreKey, c1, c1sig, c2, secureHash, true);
 
             Log.d(TAG, "Initiated new session with " + username + " (" + deviceId + ")");
             return sessionId;
@@ -661,13 +712,22 @@ public class CryptoManager {
                 databaseHelper.invalidateSession(existingSessionId);
             }
             String sessionId = username + "_" + System.currentTimeMillis();
+            String localIdentityKey = getIdentityKeyPublic();
+            String[] localPQIdentityKeyPair = databaseHelper.getPQIdentityKey();
+            String localPQIdentityKey = localPQIdentityKeyPair[0];
+            String secureHash = calculateSessionSecureHash(
+                localIdentityKey, 
+                localPQIdentityKey, 
+                senderIdentityKey, 
+                senderPQIdentityKey
+            );
 
             // Store session data with all necessary information
             // This is NOT a new session from our perspective (we are the responder)
             databaseHelper.storeSession(sessionId, username, deviceId,
                     Base64.encodeToString(sessionKey, Base64.NO_WRAP),
                     senderEphemeralKey, sprekeyId, pqsprekeyId, 
-                    oprekeyId, pqoprekeyId, c1, c1sig, c2, false);
+                    oprekeyId, pqoprekeyId, c1, c1sig, c2, secureHash, false);
 
 
             

@@ -18,7 +18,7 @@ public class DatabaseHelper extends SQLiteOpenHelper {
 
     // Database information
     private static final String DATABASE_NAME = "ranger_crypto.db";
-    private static final int DATABASE_VERSION = 2;
+    private static final int DATABASE_VERSION = 3;
 
     // Tables
     private static final String TABLE_PREKEYS = "prekeys";
@@ -74,6 +74,7 @@ public class DatabaseHelper extends SQLiteOpenHelper {
                     "c1 TEXT, " +
                     "c1sig TEXT, " +
                     "c2 TEXT, " +
+                    "secure_hash TEXT, " +  // Add the new secure_hash column
                     "is_new_session INTEGER DEFAULT 1, " +
                     COLUMN_CREATED_AT + " INTEGER DEFAULT (strftime('%s', 'now')))";
 
@@ -466,7 +467,7 @@ public class DatabaseHelper extends SQLiteOpenHelper {
                     COLUMN_SESSION_ID, COLUMN_RECIPIENT_ID, COLUMN_DEVICE_ID,
                     COLUMN_SESSION_KEY, COLUMN_EPHEMERAL_KEY, 
                     "sprekey", "pqsprekey", "oprekey", "pqoprekey",
-                    "c1", "c1sig", "c2",
+                    "c1", "c1sig", "c2", "secure_hash",
                     "is_new_session", COLUMN_CREATED_AT
                 },
                 COLUMN_SESSION_ID + " = ?",
@@ -487,6 +488,7 @@ public class DatabaseHelper extends SQLiteOpenHelper {
                     cursor.getString(cursor.getColumnIndexOrThrow("c1")),
                     cursor.getString(cursor.getColumnIndexOrThrow("c1sig")),
                     cursor.getString(cursor.getColumnIndexOrThrow("c2")),
+                    cursor.getString(cursor.getColumnIndexOrThrow("secure_hash")),
                     cursor.getInt(cursor.getColumnIndexOrThrow("is_new_session")) == 1,
                     cursor.getLong(cursor.getColumnIndexOrThrow(COLUMN_CREATED_AT))
             );
@@ -495,7 +497,6 @@ public class DatabaseHelper extends SQLiteOpenHelper {
 
         return session;
     }
-
     // Add method to mark a session as no longer new
     public void markSessionAsNotNew(String sessionId) {
         SQLiteDatabase db = getWritableDatabase();
@@ -515,7 +516,7 @@ public class DatabaseHelper extends SQLiteOpenHelper {
     public long storeSession(String sessionId, String username, String deviceId,
                             String sessionKey, String ephemeralKey, 
                             String sprekey, String pqsprekey, String oprekey, String pqoprekey,
-                            String c1, String c1sig, String c2,
+                            String c1, String c1sig, String c2, String secureHash,
                             boolean isNewSession) {
         SQLiteDatabase db = getWritableDatabase();
         ContentValues values = new ContentValues();
@@ -531,6 +532,7 @@ public class DatabaseHelper extends SQLiteOpenHelper {
         values.put("c1", c1);
         values.put("c1sig", c1sig);
         values.put("c2", c2);
+        values.put("secure_hash", secureHash);
         values.put("is_new_session", isNewSession ? 1 : 0);
 
         long id = db.insertWithOnConflict(TABLE_SESSIONS, null, values,
@@ -646,7 +648,6 @@ public class DatabaseHelper extends SQLiteOpenHelper {
         private String deviceId;
         private String sessionKey;
         private String ephemeralKey;
-        private String preKey;
         private String sprekey;
         private String pqsprekey;
         private String oprekey;
@@ -654,13 +655,14 @@ public class DatabaseHelper extends SQLiteOpenHelper {
         private String c1;
         private String c1sig;
         private String c2;
+        private String secureHash;  // New field
         private boolean isNewSession;
         private long timestamp;
 
         public Session(String sessionId, String recipientId, String deviceId,
                     String sessionKey, String ephemeralKey, String sprekey,
                     String pqsprekey, String oprekey, String pqoprekey,
-                    String c1, String c1sig, String c2, 
+                    String c1, String c1sig, String c2, String secureHash,
                     boolean isNewSession, long timestamp) {
             this.sessionId = sessionId;
             this.recipientId = recipientId;
@@ -674,6 +676,7 @@ public class DatabaseHelper extends SQLiteOpenHelper {
             this.c1 = c1;
             this.c1sig = c1sig;
             this.c2 = c2;
+            this.secureHash = secureHash;
             this.isNewSession = isNewSession;
             this.timestamp = timestamp;
         }
@@ -734,6 +737,10 @@ public class DatabaseHelper extends SQLiteOpenHelper {
 
         public long getTimestamp() {
             return timestamp;
+        }
+
+        public String getSecureHash() {
+            return secureHash;
         }
     }
 
